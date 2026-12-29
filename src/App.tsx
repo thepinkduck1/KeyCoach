@@ -217,14 +217,9 @@ export function App() {
             <span className="inline-flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs">
               <Keyboard className="size-4" />
             </span>
-            <div>
-              <span className="font-semibold tracking-tight text-base block leading-none">
-                KeyCoach
-              </span>
-              <span className="text-[11px] text-muted-foreground hidden sm:block">
-                Touch Typing Course & Adaptive Drills
-              </span>
-            </div>
+            <span className="font-semibold tracking-tight text-base leading-none">
+              KeyCoach
+            </span>
           </button>
 
           <div className="flex items-center gap-1.5">

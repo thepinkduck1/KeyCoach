@@ -228,6 +228,9 @@ export function TypingStage({
           };
           setElapsedMs(finalDurationMs);
           setCompletedData(result);
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
           onComplete(result);
         }
       } else {
@@ -251,6 +254,51 @@ export function TypingStage({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [text, onComplete]);
+
+  const handleNextAction = useCallback(() => {
+    if (!onNextAction) return;
+    resetInternalState();
+    onNextAction();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [onNextAction, resetInternalState]);
+
+  // Default Enter shortcut on completion: proceed to next course lesson or replay dynamic drill
+  useEffect(() => {
+    if (!completedData || !onNextAction) return;
+
+    const handleCompletionKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== "Enter" ||
+        e.repeat ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      ) {
+        return;
+      }
+
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLElement &&
+        (activeEl.closest('[role="dialog"]') ||
+          activeEl.tagName === "BUTTON" ||
+          activeEl.tagName === "A" ||
+          activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA")
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      handleNextAction();
+    };
+
+    window.addEventListener("keydown", handleCompletionKeyDown);
+    return () => window.removeEventListener("keydown", handleCompletionKeyDown);
+  }, [completedData, onNextAction, handleNextAction]);
 
   const progressPct = text.length > 0 ? Math.round((cursor / text.length) * 100) : 0;
   const liveWpm = completedData
@@ -696,8 +744,11 @@ export function TypingStage({
                 Back
               </Button>
               {onNextAction && nextActionLabel && (
-                <Button onClick={onNextAction}>
-                  {nextActionLabel}
+                <Button onClick={handleNextAction}>
+                  <span>{nextActionLabel}</span>
+                  <kbd className="hidden sm:inline-flex items-center rounded bg-primary-foreground/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary-foreground/90">
+                    Enter ↵
+                  </kbd>
                   <ArrowRight className="size-4" />
                 </Button>
               )}
