@@ -25,6 +25,12 @@ export interface CourseSection {
   lessons: CourseLesson[];
 }
 
+export interface CourseDefinition {
+  id: string;
+  title: string;
+  sections: CourseSection[];
+}
+
 export const COURSE_LESSONS: CourseLesson[] = [
   // --- HOME ROW ---
   {
@@ -243,6 +249,14 @@ export const COURSE_SECTIONS: CourseSection[] = [
     description: "Master downward reaches across all seven bottom-row letters.",
     rowKeys: ["z", "x", "c", "v", "b", "n", "m"],
     lessons: COURSE_LESSONS.filter((l) => l.row === "bottom"),
+  },
+];
+
+export const COURSES: CourseDefinition[] = [
+  {
+    id: "touch-typing-fundamentals",
+    title: "Touch-Typing Fundamentals",
+    sections: COURSE_SECTIONS,
   },
 ];
 
