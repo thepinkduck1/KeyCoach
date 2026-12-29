@@ -192,25 +192,16 @@ export function DynamicPracticeView({
           data-mode="keys"
           aria-pressed={activeMode === "keys"}
           className={cn(
-            "text-left rounded-xl border p-4 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "text-left rounded-xl border px-4 py-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             activeMode === "keys"
               ? "border-primary bg-card ring-1 ring-primary/25 shadow-xs"
               : "bg-muted/25 hover:bg-muted/40 border-border"
           )}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-semibold text-sm sm:text-base">
-              <Keyboard className="size-4 text-primary" />
-              <span>Individual Keys</span>
-            </div>
-            <Badge variant={activeMode === "keys" ? "default" : "secondary"}>
-              {rankedWeakKeys.length} / 26 assessed
-            </Badge>
+          <div className="flex items-center gap-2 font-semibold text-sm sm:text-base">
+            <Keyboard className="size-4 text-primary" />
+            <span>Individual Keys</span>
           </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-1.5">
-            Targets single keys with the highest miss rate or slowest response time
-            using weighted character drills.
-          </p>
         </button>
 
         <button
@@ -219,26 +210,16 @@ export function DynamicPracticeView({
           data-mode="bigrams"
           aria-pressed={activeMode === "bigrams"}
           className={cn(
-            "text-left rounded-xl border p-4 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "text-left rounded-xl border px-4 py-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             activeMode === "bigrams"
               ? "border-primary bg-card ring-1 ring-primary/25 shadow-xs"
               : "bg-muted/25 hover:bg-muted/40 border-border"
           )}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-semibold text-sm sm:text-base">
-              <Link2 className="size-4 text-primary" />
-              <span>Key Combinations</span>
-            </div>
-            <Badge variant={activeMode === "bigrams" ? "default" : "secondary"}>
-              {wordReadyBigrams.length} combos tracked
-            </Badge>
+          <div className="flex items-center gap-2 font-semibold text-sm sm:text-base">
+            <Link2 className="size-4 text-primary" />
+            <span>Key Combinations</span>
           </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-1.5">
-            Targets tricky 2-key transitions (like{" "}
-            <span className="font-mono text-foreground">c → e</span>) by drilling real
-            English words that prioritize your weakest combinations.
-          </p>
         </button>
       </div>
 

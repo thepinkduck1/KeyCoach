@@ -3,8 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  Eye,
-  EyeOff,
   RotateCcw,
   Shuffle,
   Sparkles,
@@ -39,12 +37,14 @@ export interface SessionCompletionData {
 interface TypingStageProps {
   mode: "course" | "dynamic";
   title: string;
-  subtitle: string;
+  subtitle?: string;
   badgeLabel?: string;
   focusKeys: string[];
   targetBigrams?: string[];
   tip?: string;
   text: string;
+  showKeyboard: boolean;
+  showFingerColors: boolean;
   onComplete: (data: SessionCompletionData) => void;
   onBack: () => void;
   onRestart: (newVariation?: boolean) => void;
@@ -96,6 +96,8 @@ export function TypingStage({
   targetBigrams,
   tip,
   text,
+  showKeyboard,
+  showFingerColors,
   onComplete,
   onBack,
   onRestart,
@@ -111,8 +113,6 @@ export function TypingStage({
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [completedData, setCompletedData] = useState<SessionCompletionData | null>(null);
-  const [showKeyboard, setShowKeyboard] = useState(true);
-  const [showFingerColors, setShowFingerColors] = useState(true);
 
   const cursorRef = useRef(0);
   const startedAtRef = useRef<number | null>(null);
@@ -174,6 +174,7 @@ export function TypingStage({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (completedRef.current) return;
+      if (document.querySelector('[role="dialog"]')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key.length !== 1) return;
 
@@ -228,6 +229,9 @@ export function TypingStage({
           };
           setElapsedMs(finalDurationMs);
           setCompletedData(result);
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
           onComplete(result);
         }
       } else {
@@ -251,6 +255,51 @@ export function TypingStage({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [text, onComplete]);
+
+  const handleNextAction = useCallback(() => {
+    if (!onNextAction) return;
+    resetInternalState();
+    onNextAction();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [onNextAction, resetInternalState]);
+
+  // Default Enter shortcut on completion: proceed to next course lesson or replay dynamic drill
+  useEffect(() => {
+    if (!completedData || !onNextAction) return;
+
+    const handleCompletionKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== "Enter" ||
+        e.repeat ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      ) {
+        return;
+      }
+
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLElement &&
+        (activeEl.closest('[role="dialog"]') ||
+          activeEl.tagName === "BUTTON" ||
+          activeEl.tagName === "A" ||
+          activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA")
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      handleNextAction();
+    };
+
+    window.addEventListener("keydown", handleCompletionKeyDown);
+    return () => window.removeEventListener("keydown", handleCompletionKeyDown);
+  }, [completedData, onNextAction, handleNextAction]);
 
   const progressPct = text.length > 0 ? Math.round((cursor / text.length) * 100) : 0;
   const liveWpm = completedData
@@ -373,30 +422,13 @@ export function TypingStage({
                 </Badge>
               )}
             </div>
-            <p className="text-xs sm:text-sm text-muted-foreground">{subtitle}</p>
+            {subtitle && (
+              <p className="text-xs sm:text-sm text-muted-foreground">{subtitle}</p>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowFingerColors((v) => !v)}
-            title="Toggle finger color zones"
-          >
-            {showFingerColors ? "Colors: On" : "Colors: Off"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowKeyboard((v) => !v)}
-            title="Show or hide on-screen keyboard"
-          >
-            {showKeyboard ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-            <span className="hidden sm:inline">
-              {showKeyboard ? "Hide Keys" : "Show Keys"}
-            </span>
-          </Button>
           <Button variant="outline" size="sm" onClick={handleRestartSame}>
             <RotateCcw className="size-4" />
             Restart
@@ -696,8 +728,11 @@ export function TypingStage({
                 Back
               </Button>
               {onNextAction && nextActionLabel && (
-                <Button onClick={onNextAction}>
-                  {nextActionLabel}
+                <Button onClick={handleNextAction}>
+                  <span>{nextActionLabel}</span>
+                  <kbd className="hidden sm:inline-flex items-center rounded bg-primary-foreground/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary-foreground/90">
+                    Enter ↵
+                  </kbd>
                   <ArrowRight className="size-4" />
                 </Button>
               )}
