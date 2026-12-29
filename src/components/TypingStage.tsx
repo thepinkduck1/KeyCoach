@@ -1,0 +1,589 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  Shuffle,
+  Sparkles,
+} from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { Separator } from "@/components/ui/separator";
+import { KeyboardVisual } from "@/components/KeyboardVisual";
+import { cn } from "@/lib/utils";
+import { calculateAccuracy, calculateWpm } from "@/lib/typing-engine";
+import type { KeystrokeSample } from "@/lib/storage";
+
+export interface SessionCompletionData {
+  wpm: number;
+  accuracy: number;
+  charsTyped: number;
+  errors: number;
+  durationMs: number;
+  samples: KeystrokeSample[];
+}
+
+interface TypingStageProps {
+  mode: "course" | "dynamic";
+  title: string;
+  subtitle: string;
+  badgeLabel?: string;
+  focusKeys: string[];
+  tip?: string;
+  text: string;
+  onComplete: (data: SessionCompletionData) => void;
+  onBack: () => void;
+  onRestart: (newVariation?: boolean) => void;
+  nextActionLabel?: string;
+  onNextAction?: () => void;
+}
+
+interface WordChunk {
+  word: string;
+  startIndex: number;
+  hasTrailingSpace: boolean;
+}
+
+function splitIntoChunks(text: string): WordChunk[] {
+  const words = text.split(" ");
+  const chunks: WordChunk[] = [];
+  let offset = 0;
+  words.forEach((word, idx) => {
+    const hasTrailingSpace = idx < words.length - 1;
+    chunks.push({ word, startIndex: offset, hasTrailingSpace });
+    offset += word.length + (hasTrailingSpace ? 1 : 0);
+  });
+  return chunks;
+}
+
+export function TypingStage({
+  mode,
+  title,
+  subtitle,
+  badgeLabel,
+  focusKeys,
+  tip,
+  text,
+  onComplete,
+  onBack,
+  onRestart,
+  nextActionLabel,
+  onNextAction,
+}: TypingStageProps) {
+  const [cursor, setCursor] = useState(0);
+  const [totalErrors, setTotalErrors] = useState(0);
+  const [hadErrorAtIndex, setHadErrorAtIndex] = useState<Record<number, boolean>>({});
+  const [isWrongAtCursor, setIsWrongAtCursor] = useState(false);
+  const [wrongKeyFlash, setWrongKeyFlash] = useState<string | null>(null);
+  const [wrongKeyNonce, setWrongKeyNonce] = useState(0);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [completedData, setCompletedData] = useState<SessionCompletionData | null>(null);
+  const [showKeyboard, setShowKeyboard] = useState(true);
+  const [showFingerColors, setShowFingerColors] = useState(true);
+
+  // Refs for synchronous access inside keydown listener
+  const cursorRef = useRef(0);
+  const startedAtRef = useRef<number | null>(null);
+  const lastCorrectAtRef = useRef<number | null>(null);
+  const mistakesOnCurrentRef = useRef(0);
+  const totalErrorsRef = useRef(0);
+  const samplesRef = useRef<KeystrokeSample[]>([]);
+  const completedRef = useRef(false);
+  const wrongTimeoutRef = useRef<number | null>(null);
+
+  const chunks = useMemo(() => splitIntoChunks(text), [text]);
+
+  const resetInternalState = useCallback(() => {
+    cursorRef.current = 0;
+    startedAtRef.current = null;
+    lastCorrectAtRef.current = null;
+    mistakesOnCurrentRef.current = 0;
+    totalErrorsRef.current = 0;
+    samplesRef.current = [];
+    completedRef.current = false;
+
+    setCursor(0);
+    setTotalErrors(0);
+    setHadErrorAtIndex({});
+    setIsWrongAtCursor(false);
+    setWrongKeyFlash(null);
+    setStartedAt(null);
+    setElapsedMs(0);
+    setCompletedData(null);
+  }, []);
+
+  // Reset whenever the exercise text changes
+  useEffect(() => {
+    resetInternalState();
+    // Release focus from any clicked button so Space won't accidentally activate it
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [text, resetInternalState]);
+
+  // Live WPM ticker while actively typing
+  useEffect(() => {
+    if (!startedAt || completedData) return;
+    const interval = window.setInterval(() => {
+      setElapsedMs(performance.now() - startedAt);
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [startedAt, completedData]);
+
+  // Cleanup flash timer
+  useEffect(() => {
+    return () => {
+      if (wrongTimeoutRef.current !== null) {
+        window.clearTimeout(wrongTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  // Global keydown listener for stop-on-error typing engine
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (completedRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // Ignore non-character keys (Shift, CapsLock, arrows, etc.)
+      if (e.key.length !== 1) return;
+
+      // Prevent spacebar scrolling or accidental button activation
+      if (e.key === " ") {
+        e.preventDefault();
+      }
+
+      const idx = cursorRef.current;
+      if (idx >= text.length) return;
+
+      const expected = text[idx];
+      const pressed = e.key.toLowerCase();
+      const now = performance.now();
+
+      if (startedAtRef.current === null) {
+        startedAtRef.current = now;
+        setStartedAt(now);
+      }
+
+      if (pressed === expected) {
+        const latencyMs =
+          lastCorrectAtRef.current !== null ? now - lastCorrectAtRef.current : null;
+        lastCorrectAtRef.current = now;
+
+        samplesRef.current.push({
+          expectedKey: expected,
+          mistakesOnChar: mistakesOnCurrentRef.current,
+          latencyMs,
+        });
+
+        mistakesOnCurrentRef.current = 0;
+        const nextIdx = idx + 1;
+        cursorRef.current = nextIdx;
+        setCursor(nextIdx);
+        setIsWrongAtCursor(false);
+        setWrongKeyFlash(null);
+
+        if (nextIdx >= text.length) {
+          completedRef.current = true;
+          const finalDurationMs = Math.max(250, now - startedAtRef.current);
+          const finalWpm = calculateWpm(text.length, finalDurationMs);
+          const finalAccuracy = calculateAccuracy(text.length, totalErrorsRef.current);
+          const result: SessionCompletionData = {
+            wpm: finalWpm,
+            accuracy: finalAccuracy,
+            charsTyped: text.length,
+            errors: totalErrorsRef.current,
+            durationMs: finalDurationMs,
+            samples: [...samplesRef.current],
+          };
+          setElapsedMs(finalDurationMs);
+          setCompletedData(result);
+          onComplete(result);
+        }
+      } else {
+        // Stop on error: keep cursor in place, mark error, flash wrong key
+        mistakesOnCurrentRef.current += 1;
+        totalErrorsRef.current += 1;
+        setTotalErrors(totalErrorsRef.current);
+        setIsWrongAtCursor(true);
+        setHadErrorAtIndex((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
+        setWrongKeyFlash(pressed);
+        setWrongKeyNonce((n) => n + 1);
+
+        if (wrongTimeoutRef.current !== null) {
+          window.clearTimeout(wrongTimeoutRef.current);
+        }
+        wrongTimeoutRef.current = window.setTimeout(() => {
+          setWrongKeyFlash(null);
+        }, 360);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [text, onComplete]);
+
+  const progressPct = text.length > 0 ? Math.round((cursor / text.length) * 100) : 0;
+  const liveWpm = completedData
+    ? completedData.wpm
+    : calculateWpm(cursor, elapsedMs);
+  const liveAccuracy = completedData
+    ? completedData.accuracy
+    : calculateAccuracy(cursor, totalErrors);
+
+  const expectedChar = !completedData && cursor < text.length ? text[cursor] : null;
+
+  // Per-key breakdown for the completion summary
+  const sessionKeyBreakdown = useMemo(() => {
+    if (!completedData) return [];
+    const map = new Map<string, { key: string; attempts: number; errors: number }>();
+    for (const s of completedData.samples) {
+      if (s.expectedKey === " ") continue;
+      const entry = map.get(s.expectedKey) ?? {
+        key: s.expectedKey,
+        attempts: 0,
+        errors: 0,
+      };
+      entry.attempts += 1;
+      entry.errors += s.mistakesOnChar;
+      map.set(s.expectedKey, entry);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const accA = a.attempts / (a.attempts + a.errors);
+      const accB = b.attempts / (b.attempts + b.errors);
+      return accA - accB;
+    });
+  }, [completedData]);
+
+  const handleRestartSame = () => {
+    resetInternalState();
+    onRestart(false);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  };
+
+  const handleNewVariation = () => {
+    resetInternalState();
+    onRestart(true);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  };
+
+  return (
+    <div className="w-full max-w-4xl mx-auto flex flex-col gap-3.5">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            <ArrowLeft className="size-4" />
+            Back
+          </Button>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg sm:text-xl font-semibold tracking-tight">{title}</h2>
+              {badgeLabel && (
+                <Badge variant={mode === "dynamic" ? "default" : "secondary"}>
+                  {mode === "dynamic" && <Sparkles className="size-3" />}
+                  {badgeLabel}
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-muted-foreground">{subtitle}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowFingerColors((v) => !v)}
+            title="Toggle finger color zones"
+          >
+            {showFingerColors ? "Colors: On" : "Colors: Off"}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowKeyboard((v) => !v)}
+            title="Show or hide on-screen keyboard"
+          >
+            {showKeyboard ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            <span className="hidden sm:inline">
+              {showKeyboard ? "Hide Keys" : "Show Keys"}
+            </span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleRestartSame}>
+            <RotateCcw className="size-4" />
+            Restart
+          </Button>
+        </div>
+      </div>
+
+      {/* Live Metrics Strip */}
+      <div className="grid grid-cols-3 gap-3">
+        <Card className="py-3 gap-1">
+          <CardContent className="px-4 flex items-baseline justify-between">
+            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+              Speed
+            </span>
+            <span className="text-xl sm:text-2xl font-semibold tabular-nums">
+              {liveWpm}{" "}
+              <span className="text-xs font-normal text-muted-foreground">WPM</span>
+            </span>
+          </CardContent>
+        </Card>
+
+        <Card className="py-3 gap-1">
+          <CardContent className="px-4 flex items-baseline justify-between">
+            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+              Accuracy
+            </span>
+            <span
+              className={cn(
+                "text-xl sm:text-2xl font-semibold tabular-nums",
+                liveAccuracy < 90 && "text-amber-600 dark:text-amber-400"
+              )}
+            >
+              {liveAccuracy}%
+            </span>
+          </CardContent>
+        </Card>
+
+        <Card className="py-3 gap-1">
+          <CardContent className="px-4 flex items-baseline justify-between">
+            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+              Progress
+            </span>
+            <span className="text-xl sm:text-2xl font-semibold tabular-nums">
+              {progressPct}%
+            </span>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Progress value={progressPct} className="h-1.5" />
+
+      {/* Main Prompt OR Completion Summary */}
+      {!completedData ? (
+        <Card className="py-4 gap-3">
+          <CardContent className="px-5 sm:px-7">
+            {tip && (
+              <p className="text-xs sm:text-sm text-muted-foreground mb-3 flex items-center justify-between gap-2 flex-wrap">
+                <span>{tip}</span>
+                {!startedAt && (
+                  <Badge variant="outline" className="font-normal">
+                    Start typing to begin timer
+                  </Badge>
+                )}
+              </p>
+            )}
+
+            {/* Exercise text rendered in word chunks so words never split across lines */}
+            <div
+              aria-label="Typing exercise prompt"
+              className="font-mono text-2xl sm:text-[1.7rem] leading-[1.85] tracking-wide select-none flex flex-wrap gap-y-0.5"
+            >
+              {chunks.map((chunk) => (
+                <span key={chunk.startIndex} className="inline-flex">
+                  {chunk.word.split("").map((ch, localIdx) => {
+                    const globalIdx = chunk.startIndex + localIdx;
+                    const isTyped = globalIdx < cursor;
+                    const isCurrent = globalIdx === cursor;
+                    const stumbled = hadErrorAtIndex[globalIdx];
+
+                    return (
+                      <span
+                        key={globalIdx}
+                        className={cn(
+                          "inline-block px-[1px] rounded transition-colors duration-75",
+                          isTyped &&
+                            (stumbled
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-emerald-600 dark:text-emerald-400"),
+                          !isTyped && !isCurrent && "text-muted-foreground/65",
+                          isCurrent &&
+                            (isWrongAtCursor
+                              ? "bg-destructive/15 text-destructive underline decoration-destructive decoration-2 underline-offset-4 animate-key-shake"
+                              : "bg-primary/12 text-foreground underline decoration-primary decoration-2 underline-offset-4")
+                        )}
+                      >
+                        {ch}
+                      </span>
+                    );
+                  })}
+
+                  {chunk.hasTrailingSpace &&
+                    (() => {
+                      const spaceIdx = chunk.startIndex + chunk.word.length;
+                      const isTyped = spaceIdx < cursor;
+                      const isCurrent = spaceIdx === cursor;
+
+                      return (
+                        <span
+                          key={spaceIdx}
+                          className={cn(
+                            "inline-flex items-center justify-center w-4 sm:w-5 mx-0.5 rounded transition-colors",
+                            isCurrent &&
+                              (isWrongAtCursor
+                                ? "bg-destructive/20 text-destructive animate-key-shake"
+                                : "bg-primary/15 text-primary"),
+                            isTyped && "text-transparent"
+                          )}
+                        >
+                          {isCurrent ? (
+                            <span className="text-base sm:text-lg leading-none">␣</span>
+                          ) : (
+                            "\u00A0"
+                          )}
+                        </span>
+                      );
+                    })()}
+                </span>
+              ))}
+            </div>
+
+            {isWrongAtCursor && expectedChar && (
+              <div className="mt-4 text-xs sm:text-sm text-destructive font-medium">
+                Wrong key — press{" "}
+                <span className="font-mono px-1.5 py-0.5 rounded bg-destructive/10">
+                  {expectedChar === " " ? "Space" : expectedChar.toUpperCase()}
+                </span>{" "}
+                to continue.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+        <Card className="py-6 gap-5 border-emerald-500/30">
+          <CardHeader>
+            <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="size-5" />
+              <CardTitle className="text-xl">Exercise Complete!</CardTitle>
+            </div>
+            <CardDescription>
+              Your per-key accuracy and reaction times have been saved to improve your
+              dynamic practice profile.
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="flex flex-col gap-5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <div className="text-xs text-muted-foreground">Speed</div>
+                <div className="text-2xl font-semibold tabular-nums mt-0.5">
+                  {completedData.wpm} <span className="text-xs font-normal">WPM</span>
+                </div>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <div className="text-xs text-muted-foreground">Accuracy</div>
+                <div className="text-2xl font-semibold tabular-nums mt-0.5">
+                  {completedData.accuracy}%
+                </div>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <div className="text-xs text-muted-foreground">Mistakes</div>
+                <div className="text-2xl font-semibold tabular-nums mt-0.5">
+                  {completedData.errors}
+                </div>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <div className="text-xs text-muted-foreground">Time</div>
+                <div className="text-2xl font-semibold tabular-nums mt-0.5">
+                  {(completedData.durationMs / 1000).toFixed(1)}s
+                </div>
+              </div>
+            </div>
+
+            {sessionKeyBreakdown.length > 0 && (
+              <>
+                <Separator />
+                <div>
+                  <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-2.5">
+                    Key Breakdown (This Run)
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {sessionKeyBreakdown.map((item) => {
+                      const acc = Math.round(
+                        (item.attempts / (item.attempts + item.errors)) * 100
+                      );
+                      return (
+                        <div
+                          key={item.key}
+                          className={cn(
+                            "flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm",
+                            item.errors > 0
+                              ? "border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/25"
+                              : "bg-card"
+                          )}
+                        >
+                          <span className="font-mono font-semibold uppercase">
+                            {item.key}
+                          </span>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {acc}%
+                            {item.errors > 0 && ` (${item.errors} miss)`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </CardContent>
+
+          <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t pt-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" onClick={handleRestartSame}>
+                <RotateCcw className="size-4" />
+                Repeat Same
+              </Button>
+              <Button variant="outline" onClick={handleNewVariation}>
+                <Shuffle className="size-4" />
+                New Variation
+              </Button>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" onClick={onBack}>
+                Back
+              </Button>
+              {onNextAction && nextActionLabel && (
+                <Button onClick={onNextAction}>
+                  {nextActionLabel}
+                  <ArrowRight className="size-4" />
+                </Button>
+              )}
+            </div>
+          </CardFooter>
+        </Card>
+      )}
+
+      {/* Interactive On-Screen Keyboard */}
+      {showKeyboard && !completedData && (
+        <KeyboardVisual
+          activeKey={expectedChar}
+          wrongKey={wrongKeyFlash}
+          wrongKeyNonce={wrongKeyNonce}
+          focusKeys={focusKeys}
+          showFingerColors={showFingerColors}
+        />
+      )}
+    </div>
+  );
+}
