@@ -41,6 +41,7 @@ import {
   generateDynamicExercise,
   type DynamicExercise,
   type DynamicExerciseConfig,
+  type DynamicPracticeMode,
 } from "@/lib/weakness";
 
 type ActiveTab = "course" | "dynamic";
@@ -62,6 +63,7 @@ const THEME_STORAGE_KEY = "keycoach_theme";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("course");
+  const [dynamicMode, setDynamicMode] = useState<DynamicPracticeMode>("keys");
   const [progress, setProgress] = useState<PersistedProgress>(() => loadProgress());
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
@@ -107,16 +109,25 @@ export function App() {
   }, []);
 
   const startDynamicDrill = useCallback(
-    (config: DynamicExerciseConfig, currentStats = progress.keyStats) => {
-      const exercise = generateDynamicExercise(currentStats, config);
+    (
+      config: DynamicExerciseConfig,
+      currentKeyStats = progress.keyStats,
+      currentBigramStats = progress.bigramStats
+    ) => {
+      const exercise = generateDynamicExercise(
+        currentKeyStats,
+        config,
+        currentBigramStats
+      );
       setActiveTab("dynamic");
+      setDynamicMode(config.mode);
       setActiveSession({
         mode: "dynamic",
         config,
         exercise,
       });
     },
-    [progress.keyStats]
+    [progress.keyStats, progress.bigramStats]
   );
 
   const handleSessionComplete = useCallback(
@@ -126,6 +137,10 @@ export function App() {
       setProgress((prev) => {
         const next = applySessionToProgress(prev, {
           mode: activeSession.mode,
+          dynamicMode:
+            activeSession.mode === "dynamic"
+              ? activeSession.exercise.mode
+              : undefined,
           label:
             activeSession.mode === "course"
               ? activeSession.lesson.title
@@ -162,7 +177,11 @@ export function App() {
       } else {
         if (!newVariation) return;
         const nextConfig = { ...activeSession.config, seed: Date.now() };
-        const exercise = generateDynamicExercise(progress.keyStats, nextConfig);
+        const exercise = generateDynamicExercise(
+          progress.keyStats,
+          nextConfig,
+          progress.bigramStats
+        );
         setActiveSession({
           mode: "dynamic",
           config: nextConfig,
@@ -170,7 +189,7 @@ export function App() {
         });
       }
     },
-    [activeSession, progress.keyStats]
+    [activeSession, progress.keyStats, progress.bigramStats]
   );
 
   const handleResetAll = () => {
@@ -235,8 +254,8 @@ export function App() {
                   <DialogTitle>Reset all progress?</DialogTitle>
                   <DialogDescription>
                     This clears all completed course lessons, session history, and
-                    per-key weakness statistics stored in your browser. This cannot be
-                    undone.
+                    per-key & combination weakness statistics stored in your browser.
+                    This cannot be undone.
                   </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -294,20 +313,34 @@ export function App() {
               subtitle={activeSession.exercise.subtitle}
               badgeLabel={
                 activeSession.exercise.isBaseline
-                  ? "Diagnostic"
-                  : "Adaptive Weakness"
+                  ? activeSession.exercise.mode === "bigrams"
+                    ? "Word Diagnostic"
+                    : "Diagnostic"
+                  : activeSession.exercise.mode === "bigrams"
+                    ? "Key Combinations"
+                    : "Individual Keys"
               }
               focusKeys={activeSession.exercise.targetKeys}
-              tip="Focus on clean first-try accuracy. Every completion recalibrates your weakest keys."
+              targetBigrams={activeSession.exercise.targetBigrams}
+              tip={
+                activeSession.exercise.mode === "bigrams"
+                  ? "Highlighted pairs show your targeted 2-key transitions. Focus on smooth, accurate flow across each combination."
+                  : "Focus on clean first-try accuracy. Every completion recalibrates your weakest keys."
+              }
               text={activeSession.exercise.text}
               onComplete={handleSessionComplete}
               onBack={() => setActiveSession(null)}
               onRestart={handleRestartActive}
-              nextActionLabel="Next Curated Drill"
+              nextActionLabel={
+                activeSession.exercise.mode === "bigrams"
+                  ? "Next Curated Word Drill"
+                  : "Next Curated Key Drill"
+              }
               onNextAction={() =>
                 startDynamicDrill(
                   { ...activeSession.config, seed: Date.now() },
-                  progress.keyStats
+                  progress.keyStats,
+                  progress.bigramStats
                 )
               }
             />
@@ -340,7 +373,10 @@ export function App() {
 
             <TabsContent value="dynamic">
               <DynamicPracticeView
+                activeMode={dynamicMode}
+                onModeChange={setDynamicMode}
                 keyStats={progress.keyStats}
+                bigramStats={progress.bigramStats}
                 recentSessions={progress.recentSessions}
                 dynamicSessionsCompleted={progress.dynamicSessionsCompleted}
                 onStartDynamic={(cfg) => startDynamicDrill(cfg)}

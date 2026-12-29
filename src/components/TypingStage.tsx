@@ -42,6 +42,7 @@ interface TypingStageProps {
   subtitle: string;
   badgeLabel?: string;
   focusKeys: string[];
+  targetBigrams?: string[];
   tip?: string;
   text: string;
   onComplete: (data: SessionCompletionData) => void;
@@ -69,12 +70,30 @@ function splitIntoChunks(text: string): WordChunk[] {
   return chunks;
 }
 
+function getBigramHighlightIndices(
+  text: string,
+  targetBigrams?: string[]
+): Set<number> {
+  const highlighted = new Set<number>();
+  if (!targetBigrams || targetBigrams.length === 0) return highlighted;
+  const set = new Set(targetBigrams.map((b) => b.toLowerCase()));
+  for (let i = 0; i < text.length - 1; i++) {
+    const pair = text.slice(i, i + 2).toLowerCase();
+    if (set.has(pair)) {
+      highlighted.add(i);
+      highlighted.add(i + 1);
+    }
+  }
+  return highlighted;
+}
+
 export function TypingStage({
   mode,
   title,
   subtitle,
   badgeLabel,
   focusKeys,
+  targetBigrams,
   tip,
   text,
   onComplete,
@@ -95,7 +114,6 @@ export function TypingStage({
   const [showKeyboard, setShowKeyboard] = useState(true);
   const [showFingerColors, setShowFingerColors] = useState(true);
 
-  // Refs for synchronous access inside keydown listener
   const cursorRef = useRef(0);
   const startedAtRef = useRef<number | null>(null);
   const lastCorrectAtRef = useRef<number | null>(null);
@@ -106,6 +124,10 @@ export function TypingStage({
   const wrongTimeoutRef = useRef<number | null>(null);
 
   const chunks = useMemo(() => splitIntoChunks(text), [text]);
+  const bigramHighlightIndices = useMemo(
+    () => getBigramHighlightIndices(text, targetBigrams),
+    [text, targetBigrams]
+  );
 
   const resetInternalState = useCallback(() => {
     cursorRef.current = 0;
@@ -126,16 +148,13 @@ export function TypingStage({
     setCompletedData(null);
   }, []);
 
-  // Reset whenever the exercise text changes
   useEffect(() => {
     resetInternalState();
-    // Release focus from any clicked button so Space won't accidentally activate it
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
   }, [text, resetInternalState]);
 
-  // Live WPM ticker while actively typing
   useEffect(() => {
     if (!startedAt || completedData) return;
     const interval = window.setInterval(() => {
@@ -144,7 +163,6 @@ export function TypingStage({
     return () => window.clearInterval(interval);
   }, [startedAt, completedData]);
 
-  // Cleanup flash timer
   useEffect(() => {
     return () => {
       if (wrongTimeoutRef.current !== null) {
@@ -153,16 +171,12 @@ export function TypingStage({
     };
   }, []);
 
-  // Global keydown listener for stop-on-error typing engine
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (completedRef.current) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      // Ignore non-character keys (Shift, CapsLock, arrows, etc.)
       if (e.key.length !== 1) return;
 
-      // Prevent spacebar scrolling or accidental button activation
       if (e.key === " ") {
         e.preventDefault();
       }
@@ -171,6 +185,7 @@ export function TypingStage({
       if (idx >= text.length) return;
 
       const expected = text[idx];
+      const previousKey = idx > 0 ? text[idx - 1] : null;
       const pressed = e.key.toLowerCase();
       const now = performance.now();
 
@@ -186,6 +201,7 @@ export function TypingStage({
 
         samplesRef.current.push({
           expectedKey: expected,
+          previousKey,
           mistakesOnChar: mistakesOnCurrentRef.current,
           latencyMs,
         });
@@ -215,7 +231,6 @@ export function TypingStage({
           onComplete(result);
         }
       } else {
-        // Stop on error: keep cursor in place, mark error, flash wrong key
         mistakesOnCurrentRef.current += 1;
         totalErrorsRef.current += 1;
         setTotalErrors(totalErrorsRef.current);
@@ -247,7 +262,6 @@ export function TypingStage({
 
   const expectedChar = !completedData && cursor < text.length ? text[cursor] : null;
 
-  // Per-key breakdown for the completion summary
   const sessionKeyBreakdown = useMemo(() => {
     if (!completedData) return [];
     const map = new Map<string, { key: string; attempts: number; errors: number }>();
@@ -268,6 +282,61 @@ export function TypingStage({
       return accA - accB;
     });
   }, [completedData]);
+
+  const sessionBigramBreakdown = useMemo(() => {
+    if (!completedData) return [];
+    const targetSet = new Set((targetBigrams ?? []).map((b) => b.toLowerCase()));
+    const map = new Map<
+      string,
+      {
+        bigram: string;
+        attempts: number;
+        errors: number;
+        totalLatencyMs: number;
+        latencyCount: number;
+        isTarget: boolean;
+      }
+    >();
+
+    for (const s of completedData.samples) {
+      const prev = s.previousKey?.toLowerCase();
+      const curr = s.expectedKey.toLowerCase();
+      if (!prev || prev < "a" || prev > "z" || curr < "a" || curr > "z") continue;
+      const bigram = `${prev}${curr}`;
+      const existing = map.get(bigram) ?? {
+        bigram,
+        attempts: 0,
+        errors: 0,
+        totalLatencyMs: 0,
+        latencyCount: 0,
+        isTarget: targetSet.has(bigram),
+      };
+      existing.attempts += 1;
+      existing.errors += s.mistakesOnChar;
+      if (s.latencyMs !== null && s.latencyMs > 0) {
+        existing.totalLatencyMs += Math.min(2500, s.latencyMs);
+        existing.latencyCount += 1;
+      }
+      map.set(bigram, existing);
+    }
+
+    const entries = Array.from(map.values());
+    // Show targeted bigrams + any bigrams with mistakes, or top slowest if baseline
+    const relevant = entries.filter((e) => e.isTarget || e.errors > 0);
+    const list = relevant.length > 0 ? relevant : entries.slice(0, 10);
+
+    return list
+      .sort((a, b) => {
+        if (a.isTarget !== b.isTarget) return a.isTarget ? -1 : 1;
+        const accA = a.attempts / (a.attempts + a.errors);
+        const accB = b.attempts / (b.attempts + b.errors);
+        if (accA !== accB) return accA - accB;
+        return b.attempts - a.attempts;
+      })
+      .slice(0, 12);
+  }, [completedData, targetBigrams]);
+
+  const isBigramSession = targetBigrams !== undefined;
 
   const handleRestartSame = () => {
     resetInternalState();
@@ -295,7 +364,7 @@ export function TypingStage({
             Back
           </Button>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg sm:text-xl font-semibold tracking-tight">{title}</h2>
               {badgeLabel && (
                 <Badge variant={mode === "dynamic" ? "default" : "secondary"}>
@@ -384,17 +453,31 @@ export function TypingStage({
         <Card className="py-4 gap-3">
           <CardContent className="px-5 sm:px-7">
             {tip && (
-              <p className="text-xs sm:text-sm text-muted-foreground mb-3 flex items-center justify-between gap-2 flex-wrap">
+              <div className="text-xs sm:text-sm text-muted-foreground mb-3 flex items-center justify-between gap-2 flex-wrap">
                 <span>{tip}</span>
-                {!startedAt && (
-                  <Badge variant="outline" className="font-normal">
-                    Start typing to begin timer
-                  </Badge>
-                )}
-              </p>
+                <div className="flex items-center gap-2">
+                  {targetBigrams && targetBigrams.length > 0 && (
+                    <div className="flex items-center gap-1">
+                      {targetBigrams.map((bg) => (
+                        <Badge
+                          key={bg}
+                          variant="secondary"
+                          className="font-mono text-[11px] uppercase px-1.5"
+                        >
+                          {bg[0]}→{bg[1]}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {!startedAt && (
+                    <Badge variant="outline" className="font-normal">
+                      Start typing to begin timer
+                    </Badge>
+                  )}
+                </div>
+              </div>
             )}
 
-            {/* Exercise text rendered in word chunks so words never split across lines */}
             <div
               aria-label="Typing exercise prompt"
               className="font-mono text-2xl sm:text-[1.7rem] leading-[1.85] tracking-wide select-none flex flex-wrap gap-y-0.5"
@@ -406,6 +489,7 @@ export function TypingStage({
                     const isTyped = globalIdx < cursor;
                     const isCurrent = globalIdx === cursor;
                     const stumbled = hadErrorAtIndex[globalIdx];
+                    const isTargetBigramChar = bigramHighlightIndices.has(globalIdx);
 
                     return (
                       <span
@@ -416,7 +500,11 @@ export function TypingStage({
                             (stumbled
                               ? "text-amber-600 dark:text-amber-400"
                               : "text-emerald-600 dark:text-emerald-400"),
-                          !isTyped && !isCurrent && "text-muted-foreground/65",
+                          !isTyped &&
+                            !isCurrent &&
+                            (isTargetBigramChar
+                              ? "text-foreground/85 bg-primary/8 font-semibold"
+                              : "text-muted-foreground/65"),
                           isCurrent &&
                             (isWrongAtCursor
                               ? "bg-destructive/15 text-destructive underline decoration-destructive decoration-2 underline-offset-4 animate-key-shake"
@@ -477,8 +565,8 @@ export function TypingStage({
               <CardTitle className="text-xl">Exercise Complete!</CardTitle>
             </div>
             <CardDescription>
-              Your per-key accuracy and reaction times have been saved to improve your
-              dynamic practice profile.
+              Your per-key and 2-key combination accuracy and transition times have been
+              saved to your Dynamic Weakness Coach profile.
             </CardDescription>
           </CardHeader>
 
@@ -510,7 +598,51 @@ export function TypingStage({
               </div>
             </div>
 
-            {sessionKeyBreakdown.length > 0 && (
+            {isBigramSession && sessionBigramBreakdown.length > 0 && (
+              <>
+                <Separator />
+                <div>
+                  <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-2.5">
+                    Key Combination Breakdown (This Run)
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {sessionBigramBreakdown.map((item) => {
+                      const acc = Math.round(
+                        (item.attempts / (item.attempts + item.errors)) * 100
+                      );
+                      const avgMs =
+                        item.latencyCount > 0
+                          ? Math.round(item.totalLatencyMs / item.latencyCount)
+                          : null;
+                      return (
+                        <div
+                          key={item.bigram}
+                          className={cn(
+                            "flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm",
+                            item.errors > 0
+                              ? "border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/25"
+                              : item.isTarget
+                                ? "border-primary/35 bg-primary/5"
+                                : "bg-card"
+                          )}
+                        >
+                          <span className="font-mono font-semibold uppercase">
+                            {item.bigram[0]}→{item.bigram[1]}
+                          </span>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {acc}%
+                            {item.errors > 0 && ` (${item.errors} miss)`}
+                            {avgMs !== null && ` · ${avgMs}ms`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {!isBigramSession && sessionKeyBreakdown.length > 0 && (
               <>
                 <Separator />
                 <div>
