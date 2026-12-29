@@ -10,10 +10,13 @@ import { ALL_LETTERS, calculateAccuracy, calculateWpm } from "../typing-engine";
 import {
   computeKeyWeakness,
   generateDynamicExercise,
+  getRankedWeakBigrams,
   getRankedWeakKeys,
+  type BigramStat,
   type KeyStat,
 } from "../weakness";
 import { applySessionToProgress, createInitialProgress } from "../storage";
+import { findWordsWithBigram, WORD_BANK } from "../word-bank";
 
 describe("curriculum", () => {
   it("starts with F & J and covers all 26 letters across Home, Top, and Bottom rows", () => {
@@ -65,14 +68,14 @@ describe("curriculum", () => {
 
 describe("typing metrics", () => {
   it("computes WPM and accuracy accurately", () => {
-    expect(calculateWpm(50, 12000)).toBe(50); // 10 words in 0.2 min = 50 WPM
+    expect(calculateWpm(50, 12000)).toBe(50);
     expect(calculateWpm(0, 5000)).toBe(0);
     expect(calculateAccuracy(90, 10)).toBe(90);
     expect(calculateAccuracy(0, 0)).toBe(100);
   });
 });
 
-describe("weakness engine & storage", () => {
+describe("single-key weakness engine & storage", () => {
   it("ranks error-prone and slow keys higher than clean fast keys", () => {
     const stats: Record<string, KeyStat> = {
       f: {
@@ -90,7 +93,20 @@ describe("weakness engine & storage", () => {
         errors: 6,
         totalLatencyMs: 7200,
         latencySamples: 12,
-        recentOutcomes: [false, false, true, false, true, false, false, true, false, false, true, false],
+        recentOutcomes: [
+          false,
+          false,
+          true,
+          false,
+          true,
+          false,
+          false,
+          true,
+          false,
+          false,
+          true,
+          false,
+        ],
         lastPracticedAt: 1000,
       },
       p: {
@@ -111,10 +127,12 @@ describe("weakness engine & storage", () => {
     expect(ranked[ranked.length - 1].status).toBe("strong");
 
     const exercise = generateDynamicExercise(stats, {
+      mode: "keys",
       focusCount: 2,
       length: "short",
       seed: 42,
     });
+    expect(exercise.mode).toBe("keys");
     expect(exercise.isBaseline).toBe(false);
     expect(exercise.targetKeys).toEqual(["q", "p"]);
     expect(exercise.text).toContain("q");
@@ -122,44 +140,154 @@ describe("weakness engine & storage", () => {
   });
 
   it("falls back to a baseline diagnostic drill when fewer than 2 keys are assessed", () => {
-    const exercise = generateDynamicExercise({}, { focusCount: 4, length: "short", seed: 7 });
+    const exercise = generateDynamicExercise(
+      {},
+      { mode: "keys", focusCount: 4, length: "short", seed: 7 }
+    );
     expect(exercise.isBaseline).toBe(true);
     expect(exercise.text.length).toBeGreaterThan(50);
   });
 
-  it("records session telemetry into per-key stats and lesson progress", () => {
+  it("records session telemetry into both per-key and 2-key bigram stats", () => {
     const initial = createInitialProgress();
     const updated = applySessionToProgress(initial, {
-      mode: "course",
-      label: "F & J",
-      lessonId: "home-fj",
-      wpm: 42,
+      mode: "dynamic",
+      dynamicMode: "bigrams",
+      label: "Word Drill",
+      wpm: 48,
       accuracy: 92,
-      charsTyped: 10,
+      charsTyped: 12,
       errors: 1,
       durationMs: 3000,
       samples: [
-        { expectedKey: "f", mistakesOnChar: 0, latencyMs: null },
-        { expectedKey: "f", mistakesOnChar: 0, latencyMs: 180 },
-        { expectedKey: "f", mistakesOnChar: 0, latencyMs: 170 },
-        { expectedKey: " ", mistakesOnChar: 0, latencyMs: 150 },
-        { expectedKey: "j", mistakesOnChar: 1, latencyMs: 450 },
-        { expectedKey: "j", mistakesOnChar: 0, latencyMs: 220 },
-        { expectedKey: "j", mistakesOnChar: 0, latencyMs: 210 },
+        // Word "center" with 1 error on 'e' after 'c'
+        { expectedKey: "c", previousKey: null, mistakesOnChar: 0, latencyMs: null },
+        { expectedKey: "e", previousKey: "c", mistakesOnChar: 1, latencyMs: 420 },
+        { expectedKey: "n", previousKey: "e", mistakesOnChar: 0, latencyMs: 180 },
+        { expectedKey: "t", previousKey: "n", mistakesOnChar: 0, latencyMs: 170 },
+        { expectedKey: "e", previousKey: "t", mistakesOnChar: 0, latencyMs: 160 },
+        { expectedKey: "r", previousKey: "e", mistakesOnChar: 0, latencyMs: 170 },
+        { expectedKey: " ", previousKey: "r", mistakesOnChar: 0, latencyMs: 150 },
+        // Word "pace" with 1 error on 'e' after 'c'
+        { expectedKey: "p", previousKey: " ", mistakesOnChar: 0, latencyMs: 190 },
+        { expectedKey: "a", previousKey: "p", mistakesOnChar: 0, latencyMs: 180 },
+        { expectedKey: "c", previousKey: "a", mistakesOnChar: 0, latencyMs: 170 },
+        { expectedKey: "e", previousKey: "c", mistakesOnChar: 1, latencyMs: 460 },
       ],
       now: 123456,
     });
 
-    expect(updated.lessons["home-fj"].completions).toBe(1);
-    expect(updated.lessons["home-fj"].bestWpm).toBe(42);
-    expect(updated.keyStats["f"].attempts).toBe(3);
-    expect(updated.keyStats["f"].errors).toBe(0);
-    expect(updated.keyStats["j"].attempts).toBe(3);
-    expect(updated.keyStats["j"].errors).toBe(1);
-    expect(updated.keyStats[" "]).toBeUndefined();
+    // Spaces must not create bigrams
+    expect(updated.bigramStats["r "]).toBeUndefined();
+    expect(updated.bigramStats[" p"]).toBeUndefined();
 
-    const jReport = computeKeyWeakness(updated.keyStats["j"], 200, "j");
-    const fReport = computeKeyWeakness(updated.keyStats["f"], 200, "f");
-    expect(jReport.weaknessScore).toBeGreaterThan(fReport.weaknessScore);
+    // "ce" recorded 2 attempts with 2 mistakes when typing 'e' after 'c'
+    expect(updated.bigramStats["ce"].attempts).toBe(2);
+    expect(updated.bigramStats["ce"].errors).toBe(2);
+
+    // Single-key stats also updated
+    expect(updated.keyStats["e"].attempts).toBe(3);
+    expect(updated.keyStats["e"].errors).toBe(2);
+    const eReport = computeKeyWeakness(updated.keyStats["e"], 180, "e");
+    expect(eReport.weaknessScore).toBeGreaterThan(50);
+  });
+});
+
+describe("key combinations (bigram) mode & word drills", () => {
+  it("contains rich lowercase English word coverage for common bigrams like 'ce'", () => {
+    expect(WORD_BANK.length).toBeGreaterThan(1500);
+    const ceWords = findWordsWithBigram("ce");
+    expect(ceWords.length).toBeGreaterThan(40);
+    expect(ceWords).toContain("center");
+    expect(ceWords).toContain("practice");
+  });
+
+  it("ranks weak 2-key combinations and generates real English word drills prioritizing them", () => {
+    const bigramStats: Record<string, BigramStat> = {
+      ce: {
+        bigram: "ce",
+        attempts: 8,
+        errors: 5,
+        totalLatencyMs: 4400,
+        latencySamples: 8,
+        recentOutcomes: [false, false, true, false, false, true, false, true],
+        lastPracticedAt: 2000,
+      },
+      th: {
+        bigram: "th",
+        attempts: 12,
+        errors: 0,
+        totalLatencyMs: 2100,
+        latencySamples: 12,
+        recentOutcomes: Array(12).fill(true),
+        lastPracticedAt: 2000,
+      },
+      qu: {
+        bigram: "qu",
+        attempts: 6,
+        errors: 2,
+        totalLatencyMs: 2700,
+        latencySamples: 6,
+        recentOutcomes: [true, false, true, true, false, true],
+        lastPracticedAt: 2000,
+      },
+      // Non-word bigram from a course drill should be filtered out of word-ready auto-curation
+      jj: {
+        bigram: "jj",
+        attempts: 10,
+        errors: 4,
+        totalLatencyMs: 4000,
+        latencySamples: 10,
+        recentOutcomes: Array(10).fill(false),
+        lastPracticedAt: 2000,
+      },
+    };
+
+    const wordReady = getRankedWeakBigrams(bigramStats, { requireWordMatches: true });
+    expect(wordReady.map((r) => r.bigram)).toEqual(["ce", "qu", "th"]);
+    expect(wordReady[0].status).toBe("weak");
+
+    const exercise = generateDynamicExercise(
+      {},
+      { mode: "bigrams", focusCount: 2, length: "short", seed: 101 },
+      bigramStats
+    );
+
+    expect(exercise.mode).toBe("bigrams");
+    expect(exercise.isBaseline).toBe(false);
+    expect(exercise.targetBigrams).toEqual(["ce", "qu"]);
+
+    const words = exercise.text.split(" ");
+    expect(words.length).toBe(12);
+    // Every word must come from the real English word bank and contain at least one targeted bigram
+    const bankSet = new Set(WORD_BANK);
+    for (const word of words) {
+      expect(bankSet.has(word)).toBe(true);
+      expect(word.includes("ce") || word.includes("qu")).toBe(true);
+    }
+    // Both target bigrams must appear in the drill
+    expect(words.some((w) => w.includes("ce"))).toBe(true);
+    expect(words.some((w) => w.includes("qu"))).toBe(true);
+  });
+
+  it("supports custom pinned 2-key combinations (including direct 'ce' practice) and baseline fallback", () => {
+    const baseline = generateDynamicExercise(
+      {},
+      { mode: "bigrams", focusCount: 4, length: "short", seed: 5 },
+      {}
+    );
+    expect(baseline.isBaseline).toBe(true);
+    expect(baseline.text.split(" ").length).toBe(12);
+
+    const custom = generateDynamicExercise(
+      {},
+      { mode: "bigrams", focusCount: 4, length: "short", customBigrams: ["ce"], seed: 9 },
+      {}
+    );
+    expect(custom.isBaseline).toBe(false);
+    expect(custom.targetBigrams).toEqual(["ce"]);
+    for (const word of custom.text.split(" ")) {
+      expect(word).toContain("ce");
+    }
   });
 });
