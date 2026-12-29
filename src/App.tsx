@@ -3,6 +3,7 @@ import {
   BookOpen,
   Keyboard,
   Moon,
+  Settings,
   Sparkles,
   Sun,
   Trash2,
@@ -18,6 +19,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CourseView } from "@/components/CourseView";
 import { DynamicPracticeView } from "@/components/DynamicPracticeView";
@@ -60,13 +62,37 @@ type ActiveSession =
     };
 
 const THEME_STORAGE_KEY = "keycoach_theme";
+const SETTINGS_STORAGE_KEY = "keycoach_settings_v1";
+
+interface KeyboardSettings {
+  showKeyboard: boolean;
+  showFingerColors: boolean;
+}
+
+function loadKeyboardSettings(): KeyboardSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { showKeyboard: true, showFingerColors: true };
+    const parsed = JSON.parse(raw) as Partial<KeyboardSettings>;
+    return {
+      showKeyboard: parsed.showKeyboard ?? true,
+      showFingerColors: parsed.showFingerColors ?? true,
+    };
+  } catch {
+    return { showKeyboard: true, showFingerColors: true };
+  }
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("course");
   const [dynamicMode, setDynamicMode] = useState<DynamicPracticeMode>("keys");
   const [progress, setProgress] = useState<PersistedProgress>(() => loadProgress());
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [keyboardSettings, setKeyboardSettings] = useState<KeyboardSettings>(() =>
+    loadKeyboardSettings()
+  );
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -86,6 +112,17 @@ export function App() {
       // Ignore storage errors
     }
   }, [isDark]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify(keyboardSettings)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [keyboardSettings]);
 
   const activeSessionKey =
     activeSession === null
@@ -233,6 +270,74 @@ export function App() {
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </Button>
 
+            <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+              <DialogTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Settings"
+                  title="Settings"
+                >
+                  <Settings className="size-4 text-muted-foreground" />
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Settings</DialogTitle>
+                  <DialogDescription>
+                    Customize your typing display preferences.
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="flex flex-col gap-4 py-2">
+                  <label
+                    htmlFor="setting-show-keyboard"
+                    className="flex items-center justify-between gap-4 cursor-pointer"
+                  >
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-sm font-medium">Show On-Screen Keyboard</span>
+                      <span className="text-xs text-muted-foreground">
+                        Display the visual keyboard guide beneath exercises.
+                      </span>
+                    </div>
+                    <Switch
+                      id="setting-show-keyboard"
+                      checked={keyboardSettings.showKeyboard}
+                      onCheckedChange={(checked) =>
+                        setKeyboardSettings((prev) => ({
+                          ...prev,
+                          showKeyboard: checked,
+                        }))
+                      }
+                    />
+                  </label>
+
+                  <label
+                    htmlFor="setting-finger-colors"
+                    className="flex items-center justify-between gap-4 cursor-pointer"
+                  >
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-sm font-medium">Finger Color Zones</span>
+                      <span className="text-xs text-muted-foreground">
+                        Color-code keys by their assigned touch-typing finger.
+                      </span>
+                    </div>
+                    <Switch
+                      id="setting-finger-colors"
+                      checked={keyboardSettings.showFingerColors}
+                      disabled={!keyboardSettings.showKeyboard}
+                      onCheckedChange={(checked) =>
+                        setKeyboardSettings((prev) => ({
+                          ...prev,
+                          showFingerColors: checked,
+                        }))
+                      }
+                    />
+                  </label>
+                </div>
+              </DialogContent>
+            </Dialog>
+
             <Dialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
               <DialogTrigger asChild>
                 <Button
@@ -284,6 +389,8 @@ export function App() {
               focusKeys={activeSession.lesson.focusKeys}
               tip={activeSession.lesson.tip}
               text={activeSession.text}
+              showKeyboard={keyboardSettings.showKeyboard}
+              showFingerColors={keyboardSettings.showFingerColors}
               onComplete={handleSessionComplete}
               onBack={() => setActiveSession(null)}
               onRestart={handleRestartActive}
@@ -305,15 +412,17 @@ export function App() {
             <TypingStage
               mode="dynamic"
               title={activeSession.exercise.title}
-              subtitle={activeSession.exercise.subtitle}
+              subtitle={
+                activeSession.exercise.isBaseline
+                  ? activeSession.exercise.subtitle
+                  : undefined
+              }
               badgeLabel={
                 activeSession.exercise.isBaseline
                   ? activeSession.exercise.mode === "bigrams"
                     ? "Word Diagnostic"
                     : "Diagnostic"
-                  : activeSession.exercise.mode === "bigrams"
-                    ? "Key Combinations"
-                    : "Individual Keys"
+                  : undefined
               }
               focusKeys={activeSession.exercise.targetKeys}
               targetBigrams={activeSession.exercise.targetBigrams}
@@ -323,6 +432,8 @@ export function App() {
                   : "Focus on clean first-try accuracy. Every completion recalibrates your weakest keys."
               }
               text={activeSession.exercise.text}
+              showKeyboard={keyboardSettings.showKeyboard}
+              showFingerColors={keyboardSettings.showFingerColors}
               onComplete={handleSessionComplete}
               onBack={() => setActiveSession(null)}
               onRestart={handleRestartActive}
