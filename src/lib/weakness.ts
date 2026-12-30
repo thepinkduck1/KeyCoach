@@ -3,9 +3,11 @@ import {
   BASELINE_WORD_POOL,
   countBigramWords,
   findWordsWithBigram,
+  WORD_BANK,
 } from "./word-bank";
 
-export type DynamicPracticeMode = "keys" | "bigrams";
+export type DynamicPracticeMode = "keys" | "bigrams" | "words";
+export type WordFocusCriterion = "combined" | "accuracy" | "speed";
 
 export interface KeyStat {
   key: string;
@@ -27,6 +29,28 @@ export interface BigramStat {
   latencySamples: number;
   /** Rolling window (max 50): true = second key hit cleanly after first key */
   recentOutcomes: boolean[];
+  lastPracticedAt: number;
+}
+
+export interface WordAttemptSample {
+  /** Character count of the typed word */
+  chars: number;
+  /** Total wrong keystrokes made while typing this word */
+  errors: number;
+  /** Average clamped ms/char for this attempt (null if no latency samples) */
+  avgLatencyMs: number | null;
+}
+
+export interface WordStat {
+  /** Lowercase alphabetic word (e.g. "practice") */
+  word: string;
+  attempts: number;
+  totalChars: number;
+  errors: number;
+  totalLatencyMs: number;
+  latencySamples: number;
+  /** Rolling window (max 20) of recent attempts so accuracy and speed adapt quickly */
+  recentAttempts: WordAttemptSample[];
   lastPracticedAt: number;
 }
 
@@ -62,9 +86,27 @@ export interface BigramWeaknessReport {
   matchingWordCount: number;
 }
 
+export interface WordWeaknessReport {
+  word: string;
+  attempts: number;
+  errors: number;
+  /** Overall character-level accuracy (0–100) */
+  accuracy: number;
+  /** Rolling recent character-level accuracy (0–100) */
+  recentAccuracy: number;
+  /** Rolling average ms/char (normalized by word length) */
+  avgLatencyMs: number | null;
+  /** Length-normalized typing speed in WPM */
+  avgWpm: number | null;
+  /** 0 = strongest, 100 = weakest */
+  weaknessScore: number;
+  status: WeaknessStatus;
+  reason: string;
+}
+
 export interface DynamicExerciseConfig {
   mode: DynamicPracticeMode;
-  /** Number of weakest keys or combinations to target (ignored if custom selection provided) */
+  /** Number of weakest keys, combinations, or words to target (ignored if custom selection provided) */
   focusCount: number;
   /** Target length preset */
   length: "short" | "medium" | "long";
@@ -72,6 +114,10 @@ export interface DynamicExerciseConfig {
   customKeys?: string[];
   /** Optional explicit 2-key combination selection (for mode === "bigrams") */
   customBigrams?: string[];
+  /** Optional explicit word selection (for mode === "words") */
+  customWords?: string[];
+  /** Ranking criterion for Words mode ("combined" | "accuracy" | "speed") */
+  wordFocus?: WordFocusCriterion;
   /** Seed/nonce for generating fresh variations */
   seed?: number;
 }
@@ -83,13 +129,18 @@ export interface DynamicExercise {
   subtitle: string;
   targetKeys: string[];
   targetBigrams?: string[];
+  targetWords?: string[];
+  discoveryWords?: string[];
+  wordFocus?: WordFocusCriterion;
   text: string;
   isBaseline: boolean;
 }
 
 export const MIN_ATTEMPTS_FOR_ASSESSMENT = 3;
 export const MIN_BIGRAM_ATTEMPTS_FOR_ASSESSMENT = 2;
+export const MIN_WORD_ATTEMPTS_FOR_ASSESSMENT = 1;
 export const RECENT_WINDOW_SIZE = 50;
+export const RECENT_WORD_WINDOW_SIZE = 20;
 
 export function createEmptyKeyStat(key: string): KeyStat {
   return {
@@ -113,6 +164,52 @@ export function createEmptyBigramStat(bigram: string): BigramStat {
     recentOutcomes: [],
     lastPracticedAt: 0,
   };
+}
+
+export function createEmptyWordStat(word: string): WordStat {
+  return {
+    word,
+    attempts: 0,
+    totalChars: 0,
+    errors: 0,
+    totalLatencyMs: 0,
+    latencySamples: 0,
+    recentAttempts: [],
+    lastPracticedAt: 0,
+  };
+}
+
+export function msPerCharToWpm(avgLatencyMs: number | null): number | null {
+  if (avgLatencyMs === null || avgLatencyMs <= 0) return null;
+  return Math.max(1, Math.round(12000 / avgLatencyMs));
+}
+
+function getWordRecentAvgLatencyMs(stat: WordStat): number | null {
+  const recentLatencies = stat.recentAttempts
+    .map((a) => a.avgLatencyMs)
+    .filter((v): v is number => v !== null && v > 0);
+  if (recentLatencies.length > 0) {
+    const sum = recentLatencies.reduce((acc, v) => acc + v, 0);
+    return Math.round(sum / recentLatencies.length);
+  }
+  if (stat.latencySamples > 0) {
+    return Math.round(stat.totalLatencyMs / stat.latencySamples);
+  }
+  return null;
+}
+
+export function getMedianWordLatency(stats: Record<string, WordStat>): number {
+  const avgs: number[] = [];
+  for (const stat of Object.values(stats)) {
+    const avg = getWordRecentAvgLatencyMs(stat);
+    if (avg !== null) {
+      avgs.push(avg);
+    }
+  }
+  if (avgs.length === 0) return 300;
+  avgs.sort((a, b) => a - b);
+  const mid = Math.floor(avgs.length / 2);
+  return avgs.length % 2 === 0 ? (avgs[mid - 1] + avgs[mid]) / 2 : avgs[mid];
 }
 
 function getMedianFromLatencyStats(
@@ -313,6 +410,160 @@ export function computeBigramWeakness(
   };
 }
 
+export function computeWordWeakness(
+  stat: WordStat | undefined,
+  medianWordLatencyMs: number,
+  word: string
+): WordWeaknessReport {
+  const normalized = word.toLowerCase();
+
+  if (!stat || stat.attempts < MIN_WORD_ATTEMPTS_FOR_ASSESSMENT) {
+    const overallTotal = stat ? stat.totalChars + stat.errors : 0;
+    const accuracy =
+      stat && overallTotal > 0
+        ? Math.round((stat.totalChars / overallTotal) * 100)
+        : 100;
+    const avgLatencyMs = stat ? getWordRecentAvgLatencyMs(stat) : null;
+    return {
+      word: normalized,
+      attempts: stat?.attempts ?? 0,
+      errors: stat?.errors ?? 0,
+      accuracy,
+      recentAccuracy: accuracy,
+      avgLatencyMs,
+      avgWpm: msPerCharToWpm(avgLatencyMs),
+      weaknessScore: 0,
+      status: "unassessed",
+      reason: "Not enough data",
+    };
+  }
+
+  const overallTotal = stat.totalChars + stat.errors;
+  const overallErrorRate = overallTotal > 0 ? stat.errors / overallTotal : 0;
+  const accuracy = Math.round((1 - overallErrorRate) * 100);
+
+  let recentChars = 0;
+  let recentErrors = 0;
+  for (const sample of stat.recentAttempts) {
+    recentChars += sample.chars;
+    recentErrors += sample.errors;
+  }
+  const recentTotal = recentChars + recentErrors;
+  const recentErrorRate =
+    recentTotal > 0 ? recentErrors / recentTotal : overallErrorRate;
+  const recentAccuracy = Math.round((1 - recentErrorRate) * 100);
+
+  const avgLatencyMs = getWordRecentAvgLatencyMs(stat);
+  const avgWpm = msPerCharToWpm(avgLatencyMs);
+
+  const slownessComponent =
+    avgLatencyMs !== null
+      ? Math.max(
+          0,
+          Math.min(
+            1,
+            (avgLatencyMs - medianWordLatencyMs * 0.95) /
+              Math.max(180, medianWordLatencyMs * 0.85)
+          )
+        )
+      : 0;
+
+  // Word errors are measured per character (e.g. 1 typo in a 6-letter word ≈ 14% error rate)
+  const recentErrorComponent = Math.min(1, recentErrorRate / 0.25);
+  const overallErrorComponent = Math.min(1, overallErrorRate / 0.25);
+
+  const rawScore =
+    recentErrorComponent * 42 +
+    overallErrorComponent * 18 +
+    slownessComponent * 40;
+  const weaknessScore = Math.round(Math.max(0, Math.min(100, rawScore)));
+
+  let status: WeaknessStatus = "strong";
+  if (weaknessScore >= 38) {
+    status = "weak";
+  } else if (weaknessScore >= 18) {
+    status = "developing";
+  }
+
+  let reason = "Accurate & fast";
+  if (recentErrorRate >= 0.1 && slownessComponent >= 0.4) {
+    reason = "High errors & slow";
+  } else if (recentErrorRate >= 0.08 || overallErrorRate >= 0.08) {
+    reason = "Frequent misses";
+  } else if (slownessComponent >= 0.35) {
+    reason = "Slow to type";
+  } else if (weaknessScore >= 18) {
+    reason = "Room to tighten";
+  }
+
+  return {
+    word: normalized,
+    attempts: stat.attempts,
+    errors: stat.errors,
+    accuracy,
+    recentAccuracy,
+    avgLatencyMs,
+    avgWpm,
+    weaknessScore,
+    status,
+    reason,
+  };
+}
+
+export function getRankedWeakWords(
+  stats: Record<string, WordStat>,
+  focus: WordFocusCriterion = "combined"
+): WordWeaknessReport[] {
+  const medianLatency = getMedianWordLatency(stats);
+  const reports: WordWeaknessReport[] = [];
+
+  for (const [word, stat] of Object.entries(stats)) {
+    if (!/^[a-z]{2,}$/.test(word)) continue;
+    const report = computeWordWeakness(stat, medianLatency, word);
+    if (report.status === "unassessed") continue;
+    reports.push(report);
+  }
+
+  return reports.sort((a, b) => {
+    if (focus === "accuracy") {
+      if (a.recentAccuracy !== b.recentAccuracy) {
+        return a.recentAccuracy - b.recentAccuracy;
+      }
+      if (a.accuracy !== b.accuracy) {
+        return a.accuracy - b.accuracy;
+      }
+      if (b.errors !== a.errors) {
+        return b.errors - a.errors;
+      }
+      return (b.avgLatencyMs ?? 0) - (a.avgLatencyMs ?? 0);
+    }
+
+    if (focus === "speed") {
+      const latA = a.avgLatencyMs ?? -1;
+      const latB = b.avgLatencyMs ?? -1;
+      if (latB !== latA) {
+        return latB - latA;
+      }
+      if (b.weaknessScore !== a.weaknessScore) {
+        return b.weaknessScore - a.weaknessScore;
+      }
+      return a.recentAccuracy - b.recentAccuracy;
+    }
+
+    // "combined"
+    if (b.weaknessScore !== a.weaknessScore) {
+      return b.weaknessScore - a.weaknessScore;
+    }
+    if (a.recentAccuracy !== b.recentAccuracy) {
+      return a.recentAccuracy - b.recentAccuracy;
+    }
+    if ((b.avgLatencyMs ?? 0) !== (a.avgLatencyMs ?? 0)) {
+      return (b.avgLatencyMs ?? 0) - (a.avgLatencyMs ?? 0);
+    }
+    return b.errors - a.errors;
+  });
+}
+
 export function getAllKeyReports(stats: Record<string, KeyStat>): KeyWeaknessReport[] {
   const medianLatency = getMedianLatency(stats);
   return ALL_LETTERS.map((key) => computeKeyWeakness(stats[key], medianLatency, key));
@@ -379,16 +630,20 @@ const WORD_COUNT_TARGETS: Record<DynamicExerciseConfig["length"], number> = {
 };
 
 /**
- * Generates a curated single-key drill (character groups) OR a curated 2-key combination
- * word drill depending on `config.mode`.
+ * Generates a curated single-key drill (character groups), a 2-key combination
+ * word drill, OR a weak-words drill depending on `config.mode`.
  */
 export function generateDynamicExercise(
   stats: Record<string, KeyStat>,
   config: DynamicExerciseConfig,
-  bigramStats: Record<string, BigramStat> = {}
+  bigramStats: Record<string, BigramStat> = {},
+  wordStats: Record<string, WordStat> = {}
 ): DynamicExercise {
   if (config.mode === "bigrams") {
     return generateBigramWordExercise(bigramStats, config);
+  }
+  if (config.mode === "words") {
+    return generateWordExercise(wordStats, config);
   }
   return generateSingleKeyExercise(stats, config);
 }
@@ -564,6 +819,223 @@ function generateBigramWordExercise(
     text: words.join(" "),
     isBaseline: false,
   };
+}
+
+function generateWordExercise(
+  wordStats: Record<string, WordStat>,
+  config: DynamicExerciseConfig
+): DynamicExercise {
+  const seed = config.seed ?? Date.now();
+  const rand = mulberry32(seed);
+  const targetWordCount = WORD_COUNT_TARGETS[config.length];
+  const wordFocus: WordFocusCriterion = config.wordFocus ?? "combined";
+
+  const uniqueCustom = Array.from(
+    new Set(
+      (config.customWords ?? [])
+        .map((w) => w.trim().toLowerCase())
+        .filter((w) => /^[a-z]{2,}$/.test(w))
+    )
+  );
+  const hasExplicit = uniqueCustom.length > 0;
+
+  const ranked = getRankedWeakWords(wordStats, wordFocus);
+
+  if (!hasExplicit && ranked.length < 2) {
+    // Prefer unseen words from the curated baseline pool, falling back to WORD_BANK
+    const unseenBaseline = BASELINE_WORD_POOL.filter((w) => !wordStats[w]);
+    const pool =
+      unseenBaseline.length >= targetWordCount
+        ? unseenBaseline
+        : BASELINE_WORD_POOL;
+    const words = sampleDistinct(pool, targetWordCount, rand);
+    return {
+      id: `dynamic-words-baseline-${seed}`,
+      mode: "words",
+      title: "Baseline Word Drill",
+      subtitle:
+        "Real English words to measure your initial per-word accuracy and WPM profile",
+      targetKeys: [],
+      targetWords: [],
+      discoveryWords: words,
+      wordFocus,
+      text: words.join(" "),
+      isBaseline: true,
+    };
+  }
+
+  if (hasExplicit) {
+    const words = arrangeWordSequence(
+      buildCustomWordTokens(uniqueCustom, targetWordCount, rand),
+      rand
+    );
+    const previewLabel =
+      uniqueCustom.length <= 4
+        ? uniqueCustom.join(", ")
+        : `${uniqueCustom.slice(0, 3).join(", ")} +${uniqueCustom.length - 3}`;
+
+    return {
+      id: `dynamic-words-custom-${seed}`,
+      mode: "words",
+      title: `Custom Words: ${previewLabel}`,
+      subtitle: "Focused repetition on your pinned words",
+      targetKeys: [],
+      targetWords: uniqueCustom,
+      discoveryWords: [],
+      wordFocus,
+      text: words.join(" "),
+      isBaseline: false,
+    };
+  }
+
+  // Auto-curated: ~75% targeted weak words + ~25% fresh discovery words from WORD_BANK
+  const discoveryCount = Math.max(1, Math.round(targetWordCount * 0.25));
+  const weakSlots = Math.max(2, targetWordCount - discoveryCount);
+  const focusCount = Math.max(
+    2,
+    Math.min(config.focusCount, ranked.length, weakSlots)
+  );
+  const selectedReports = ranked.slice(0, focusCount);
+  const targetWords = selectedReports.map((r) => r.word);
+  const targetSet = new Set(targetWords);
+
+  // Pick fresh unseen discovery words from WORD_BANK (or oldest-practiced if all seen)
+  const unseenCandidates = WORD_BANK.filter(
+    (w) => !wordStats[w] && !targetSet.has(w)
+  );
+  let discoveryPool: string[];
+  if (unseenCandidates.length >= discoveryCount) {
+    discoveryPool = unseenCandidates;
+  } else {
+    const seenFallback = WORD_BANK.filter(
+      (w) => Boolean(wordStats[w]) && !targetSet.has(w)
+    ).sort(
+      (a, b) =>
+        (wordStats[a]?.lastPracticedAt ?? 0) -
+        (wordStats[b]?.lastPracticedAt ?? 0)
+    );
+    discoveryPool = [...unseenCandidates, ...seenFallback.slice(0, 120)];
+  }
+  const discoveryWords = sampleDistinct(
+    discoveryPool.length > 0 ? discoveryPool : BASELINE_WORD_POOL,
+    discoveryCount,
+    rand
+  );
+
+  // Build weighted weak-word occurrences, guaranteeing at least 1 occurrence per target word
+  const weightedPool = selectedReports.map((report, idx) => {
+    let weight: number;
+    if (wordFocus === "accuracy") {
+      weight = Math.max(20, (100 - report.recentAccuracy) * 2.5 + (focusCount - idx) * 6 + 20);
+    } else if (wordFocus === "speed") {
+      const slowBonus = report.avgLatencyMs ? Math.max(0, report.avgLatencyMs - 150) / 5 : 20;
+      weight = Math.max(20, slowBonus + (focusCount - idx) * 8 + 20);
+    } else {
+      weight = Math.max(20, report.weaknessScore + (focusCount - idx) * 5 + 20);
+    }
+    return { key: report.word, weight };
+  });
+
+  const weakTokens: string[] = [...targetWords];
+  while (weakTokens.length < weakSlots) {
+    weakTokens.push(pickWeighted(weightedPool, rand));
+  }
+
+  const combinedTokens = arrangeWordSequence(
+    [...weakTokens, ...discoveryWords],
+    rand
+  );
+
+  const focusTitlePrefix =
+    wordFocus === "accuracy"
+      ? "Least Accurate Words"
+      : wordFocus === "speed"
+        ? "Slowest Words"
+        : "Weak Words Drill";
+
+  const focusSubtitle =
+    wordFocus === "accuracy"
+      ? `Prioritizing your ${targetWords.length} least accurate words mixed with ${discoveryWords.length} fresh discovery words`
+      : wordFocus === "speed"
+        ? `Prioritizing your ${targetWords.length} slowest words (by WPM) mixed with ${discoveryWords.length} fresh discovery words`
+        : `Prioritizing your top ${targetWords.length} weakest words by accuracy & speed, plus ${discoveryWords.length} fresh words`;
+
+  return {
+    id: `dynamic-words-${wordFocus}-${seed}`,
+    mode: "words",
+    title: `${focusTitlePrefix}`,
+    subtitle: focusSubtitle,
+    targetKeys: [],
+    targetWords,
+    discoveryWords,
+    wordFocus,
+    text: combinedTokens.join(" "),
+    isBaseline: false,
+  };
+}
+
+function buildCustomWordTokens(
+  customWords: string[],
+  targetWordCount: number,
+  rand: () => number
+): string[] {
+  const tokens: string[] = [];
+  // Guarantee every pinned word appears at least once (up to targetWordCount)
+  for (let i = 0; i < customWords.length && tokens.length < targetWordCount; i++) {
+    tokens.push(customWords[i]);
+  }
+  while (tokens.length < targetWordCount) {
+    tokens.push(customWords[Math.floor(rand() * customWords.length)]);
+  }
+  return tokens;
+}
+
+/**
+ * Shuffles a list of word tokens while avoiding back-to-back identical words
+ * whenever mathematically possible.
+ */
+function arrangeWordSequence(tokens: string[], rand: () => number): string[] {
+  if (tokens.length <= 1) return [...tokens];
+
+  const counts = new Map<string, number>();
+  for (const token of tokens) {
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+
+  const result: string[] = [];
+  let remaining = tokens.length;
+
+  while (remaining > 0) {
+    const prev = result[result.length - 1];
+    const entries = Array.from(counts.entries()).filter(([, c]) => c > 0);
+    const nonPrev = entries.filter(([w]) => w !== prev);
+    const candidates = nonPrev.length > 0 ? nonPrev : entries;
+
+    // If one word has >= half the remaining slots, pick it immediately so we don't get stuck at the end
+    const dominant = candidates.find(([, c]) => c * 2 > remaining);
+    let chosen: string;
+    if (dominant) {
+      chosen = dominant[0];
+    } else {
+      // Weighted pick by remaining count so distribution stays natural throughout the drill
+      const total = candidates.reduce((sum, [, c]) => sum + c, 0);
+      let threshold = rand() * total;
+      chosen = candidates[candidates.length - 1][0];
+      for (const [w, c] of candidates) {
+        threshold -= c;
+        if (threshold <= 0) {
+          chosen = w;
+          break;
+        }
+      }
+    }
+
+    result.push(chosen);
+    counts.set(chosen, (counts.get(chosen) ?? 1) - 1);
+    remaining -= 1;
+  }
+
+  return result;
 }
 
 function countOccurrences(word: string, bigram: string): number {

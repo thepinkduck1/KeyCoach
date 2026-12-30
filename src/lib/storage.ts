@@ -1,12 +1,16 @@
 import {
   createEmptyBigramStat,
   createEmptyKeyStat,
+  createEmptyWordStat,
   RECENT_WINDOW_SIZE,
+  RECENT_WORD_WINDOW_SIZE,
   type BigramStat,
   type DynamicPracticeMode,
   type KeyStat,
+  type WordStat,
 } from "./weakness";
 import { clampLatencyMs } from "./typing-engine";
+import { isKnownWord } from "./word-bank";
 
 const STORAGE_KEY = "keycoach_progress_v1";
 
@@ -50,6 +54,7 @@ export interface PersistedProgress {
   lessons: Record<string, LessonProgress>;
   keyStats: Record<string, KeyStat>;
   bigramStats: Record<string, BigramStat>;
+  wordStats: Record<string, WordStat>;
   recentSessions: SessionRecord[];
   dynamicSessionsCompleted: number;
 }
@@ -60,6 +65,7 @@ export function createInitialProgress(): PersistedProgress {
     lessons: {},
     keyStats: {},
     bigramStats: {},
+    wordStats: {},
     recentSessions: [],
     dynamicSessionsCompleted: 0,
   };
@@ -76,6 +82,7 @@ export function loadProgress(): PersistedProgress {
       lessons: parsed.lessons ?? {},
       keyStats: parsed.keyStats ?? {},
       bigramStats: parsed.bigramStats ?? {},
+      wordStats: parsed.wordStats ?? {},
       recentSessions: Array.isArray(parsed.recentSessions)
         ? parsed.recentSessions.slice(0, 30)
         : [],
@@ -125,8 +132,67 @@ export function applySessionToProgress(
   const now = input.now ?? Date.now();
   const nextKeyStats: Record<string, KeyStat> = { ...prev.keyStats };
   const nextBigramStats: Record<string, BigramStat> = { ...prev.bigramStats };
+  const nextWordStats: Record<string, WordStat> = { ...(prev.wordStats ?? {}) };
+
+  const shouldTrackWords =
+    input.mode === "dynamic" &&
+    (input.dynamicMode === "words" || input.dynamicMode === "bigrams");
+  const requireKnownDictionaryWord = input.dynamicMode === "bigrams";
 
   let priorExpected: string | null = null;
+
+  // Word-level accumulation across space-delimited tokens
+  let currentWordChars = "";
+  let currentWordValid = true;
+  let currentWordErrors = 0;
+  let currentWordLatencyMs = 0;
+  let currentWordLatencySamples = 0;
+
+  const flushCurrentWord = () => {
+    if (
+      shouldTrackWords &&
+      currentWordValid &&
+      currentWordChars.length >= 2 &&
+      (!requireKnownDictionaryWord || isKnownWord(currentWordChars))
+    ) {
+      const word = currentWordChars;
+      const existingWord = nextWordStats[word]
+        ? {
+            ...nextWordStats[word],
+            recentAttempts: [...nextWordStats[word].recentAttempts],
+          }
+        : createEmptyWordStat(word);
+
+      const attemptAvgLatencyMs =
+        currentWordLatencySamples > 0
+          ? Math.round(currentWordLatencyMs / currentWordLatencySamples)
+          : null;
+
+      existingWord.attempts += 1;
+      existingWord.totalChars += word.length;
+      existingWord.errors += currentWordErrors;
+      existingWord.totalLatencyMs += currentWordLatencyMs;
+      existingWord.latencySamples += currentWordLatencySamples;
+      existingWord.recentAttempts.push({
+        chars: word.length,
+        errors: currentWordErrors,
+        avgLatencyMs: attemptAvgLatencyMs,
+      });
+      if (existingWord.recentAttempts.length > RECENT_WORD_WINDOW_SIZE) {
+        existingWord.recentAttempts = existingWord.recentAttempts.slice(
+          -RECENT_WORD_WINDOW_SIZE
+        );
+      }
+      existingWord.lastPracticedAt = now;
+      nextWordStats[word] = existingWord;
+    }
+
+    currentWordChars = "";
+    currentWordValid = true;
+    currentWordErrors = 0;
+    currentWordLatencyMs = 0;
+    currentWordLatencySamples = 0;
+  };
 
   for (const sample of input.samples) {
     const key = sample.expectedKey.toLowerCase();
@@ -135,6 +201,21 @@ export function applySessionToProgress(
         ? sample.previousKey?.toLowerCase() ?? null
         : priorExpected;
     priorExpected = key;
+
+    if (shouldTrackWords) {
+      if (key === " ") {
+        flushCurrentWord();
+      } else if (isLowerLetter(key)) {
+        currentWordChars += key;
+        currentWordErrors += sample.mistakesOnChar;
+        if (sample.latencyMs !== null && sample.latencyMs > 0) {
+          currentWordLatencyMs += clampLatencyMs(sample.latencyMs);
+          currentWordLatencySamples += 1;
+        }
+      } else {
+        currentWordValid = false;
+      }
+    }
 
     // Track single-key stats for letters a-z
     if (isLowerLetter(key)) {
@@ -186,6 +267,8 @@ export function applySessionToProgress(
     }
   }
 
+  flushCurrentWord();
+
   const nextLessons = { ...prev.lessons };
   if (input.mode === "course" && input.lessonId) {
     const existingLesson = nextLessons[input.lessonId];
@@ -219,6 +302,7 @@ export function applySessionToProgress(
     lessons: nextLessons,
     keyStats: nextKeyStats,
     bigramStats: nextBigramStats,
+    wordStats: nextWordStats,
     recentSessions: [sessionRecord, ...prev.recentSessions].slice(0, 30),
     dynamicSessionsCompleted:
       prev.dynamicSessionsCompleted + (input.mode === "dynamic" ? 1 : 0),
