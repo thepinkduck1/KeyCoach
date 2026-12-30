@@ -739,6 +739,12 @@ export const WORD_BANK: readonly string[] = (() => {
   return words;
 })();
 
+export const WORD_BANK_SET: ReadonlySet<string> = new Set(WORD_BANK);
+
+export function isKnownWord(word: string): boolean {
+  return WORD_BANK_SET.has(word.trim().toLowerCase());
+}
+
 /** Pre-indexed map of bigram -> list of matching English words */
 const BIGRAM_WORD_INDEX: Map<string, string[]> = (() => {
   const index = new Map<string, string[]>();

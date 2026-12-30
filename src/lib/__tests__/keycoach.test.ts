@@ -18,14 +18,18 @@ import {
 } from "../typing-engine";
 import {
   computeKeyWeakness,
+  computeWordWeakness,
   generateDynamicExercise,
   getRankedWeakBigrams,
   getRankedWeakKeys,
+  getRankedWeakWords,
+  msPerCharToWpm,
   type BigramStat,
   type KeyStat,
+  type WordStat,
 } from "../weakness";
-import { applySessionToProgress, createInitialProgress } from "../storage";
-import { findWordsWithBigram, WORD_BANK } from "../word-bank";
+import { applySessionToProgress, createInitialProgress, type KeystrokeSample } from "../storage";
+import { findWordsWithBigram, WORD_BANK, WORD_BANK_SET } from "../word-bank";
 
 describe("curriculum", () => {
   it("starts with F & J and covers all 26 letters across Home, Top, and Bottom rows in Course 1", () => {
@@ -585,6 +589,296 @@ describe("key combinations (bigram) mode & word drills", () => {
     expect(custom.targetBigrams).toEqual(["ce"]);
     for (const word of custom.text.split(" ")) {
       expect(word).toContain("ce");
+    }
+  });
+});
+
+function buildWordSamples(
+  words: Array<{ word: string; mistakes?: number[]; latencyMs: number }>
+): KeystrokeSample[] {
+  const samples: KeystrokeSample[] = [];
+  let prev: string | null = null;
+  words.forEach((entry, wIdx) => {
+    for (let i = 0; i < entry.word.length; i++) {
+      const ch = entry.word[i];
+      const isVeryFirst = wIdx === 0 && i === 0;
+      samples.push({
+        expectedKey: ch,
+        previousKey: prev,
+        mistakesOnChar: entry.mistakes?.[i] ?? 0,
+        latencyMs: isVeryFirst ? null : entry.latencyMs,
+      });
+      prev = ch;
+    }
+    if (wIdx < words.length - 1) {
+      samples.push({
+        expectedKey: " ",
+        previousKey: prev,
+        mistakesOnChar: 0,
+        latencyMs: 140,
+      });
+      prev = " ";
+    }
+  });
+  return samples;
+}
+
+describe("words dynamic practice mode", () => {
+  it("tracks real words across words and bigrams sessions while ignoring course/keys synthetic drills", () => {
+    let progress = createInitialProgress();
+
+    // Course session should NOT populate wordStats
+    progress = applySessionToProgress(progress, {
+      mode: "course",
+      label: "F & J",
+      lessonId: "home-fj",
+      wpm: 35,
+      accuracy: 100,
+      charsTyped: 7,
+      errors: 0,
+      durationMs: 2000,
+      samples: buildWordSamples([
+        { word: "fff", latencyMs: 200 },
+        { word: "jjj", latencyMs: 200 },
+      ]),
+      now: 1000,
+    });
+    expect(Object.keys(progress.wordStats)).toHaveLength(0);
+
+    // Keys dynamic session should NOT populate wordStats
+    progress = applySessionToProgress(progress, {
+      mode: "dynamic",
+      dynamicMode: "keys",
+      label: "Weak Keys",
+      wpm: 40,
+      accuracy: 95,
+      charsTyped: 7,
+      errors: 1,
+      durationMs: 2000,
+      samples: buildWordSamples([
+        { word: "qaz", latencyMs: 250 },
+        { word: "zaq", latencyMs: 250 },
+      ]),
+      now: 2000,
+    });
+    expect(Object.keys(progress.wordStats)).toHaveLength(0);
+
+    // Bigrams session records real dictionary words, skipping synthetic fallback tokens
+    progress = applySessionToProgress(progress, {
+      mode: "dynamic",
+      dynamicMode: "bigrams",
+      label: "Combo Drill",
+      wpm: 50,
+      accuracy: 94,
+      charsTyped: 19,
+      errors: 1,
+      durationMs: 4000,
+      samples: buildWordSamples([
+        { word: "center", mistakes: [0, 1, 0, 0, 0, 0], latencyMs: 300 },
+        { word: "qzazq", latencyMs: 350 },
+        { word: "practice", latencyMs: 200 },
+      ]),
+      now: 3000,
+    });
+    expect(progress.wordStats["center"]).toBeDefined();
+    expect(progress.wordStats["center"].errors).toBe(1);
+    expect(progress.wordStats["practice"]).toBeDefined();
+    expect(progress.wordStats["qzazq"]).toBeUndefined();
+
+    // Words session records both dictionary words AND custom pinned words outside WORD_BANK
+    progress = applySessionToProgress(progress, {
+      mode: "dynamic",
+      dynamicMode: "words",
+      label: "Custom Words",
+      wpm: 45,
+      accuracy: 90,
+      charsTyped: 18,
+      errors: 2,
+      durationMs: 4000,
+      samples: buildWordSamples([
+        { word: "kubernetes", mistakes: [0, 0, 1, 0, 0, 0, 1, 0, 0, 0], latencyMs: 320 },
+        { word: "center", latencyMs: 180 },
+      ]),
+      now: 4000,
+    });
+    expect(progress.wordStats["kubernetes"]).toBeDefined();
+    expect(progress.wordStats["kubernetes"].errors).toBe(2);
+    expect(progress.wordStats["center"].attempts).toBe(2);
+  });
+
+  it("ranks words differently by combined, least accurate, and slowest (length-normalized WPM)", () => {
+    const wordStats: Record<string, WordStat> = {
+      // Short word, very slow (400ms/char = 30 WPM), 100% accurate
+      cat: {
+        word: "cat",
+        attempts: 1,
+        totalChars: 3,
+        errors: 0,
+        totalLatencyMs: 800,
+        latencySamples: 2,
+        recentAttempts: [{ chars: 3, errors: 0, avgLatencyMs: 400 }],
+        lastPracticedAt: 1000,
+      },
+      // Long word, fast (160ms/char = 75 WPM), 100% accurate — should NOT look slower than "cat"
+      extraordinary: {
+        word: "extraordinary",
+        attempts: 1,
+        totalChars: 13,
+        errors: 0,
+        totalLatencyMs: 2080,
+        latencySamples: 13,
+        recentAttempts: [{ chars: 13, errors: 0, avgLatencyMs: 160 }],
+        lastPracticedAt: 1000,
+      },
+      // Medium word, fast (180ms/char = 67 WPM), but low char accuracy (6 / 9 = 67%)
+      rhythm: {
+        word: "rhythm",
+        attempts: 1,
+        totalChars: 6,
+        errors: 3,
+        totalLatencyMs: 1080,
+        latencySamples: 6,
+        recentAttempts: [{ chars: 6, errors: 3, avgLatencyMs: 180 }],
+        lastPracticedAt: 1000,
+      },
+      // Both inaccurate and slow
+      awkward: {
+        word: "awkward",
+        attempts: 1,
+        totalChars: 7,
+        errors: 2,
+        totalLatencyMs: 2450,
+        latencySamples: 7,
+        recentAttempts: [{ chars: 7, errors: 2, avgLatencyMs: 350 }],
+        lastPracticedAt: 1000,
+      },
+    };
+
+    expect(msPerCharToWpm(400)).toBe(30);
+    expect(msPerCharToWpm(160)).toBe(75);
+
+    const byAccuracy = getRankedWeakWords(wordStats, "accuracy");
+    expect(byAccuracy[0].word).toBe("rhythm");
+    expect(byAccuracy[0].recentAccuracy).toBe(67);
+
+    const bySpeed = getRankedWeakWords(wordStats, "speed");
+    expect(bySpeed[0].word).toBe("cat");
+    expect(bySpeed[0].avgWpm).toBe(30);
+    expect(bySpeed[bySpeed.length - 1].word).toBe("extraordinary");
+    expect(bySpeed[bySpeed.length - 1].avgWpm).toBe(75);
+
+    const byCombined = getRankedWeakWords(wordStats, "combined");
+    expect(byCombined[0].word).toBe("awkward");
+    expect(byCombined[byCombined.length - 1].word).toBe("extraordinary");
+
+    const catReport = computeWordWeakness(wordStats.cat, 200, "cat");
+    expect(catReport.avgWpm).toBe(30);
+    expect(catReport.status).toBe("weak");
+  });
+
+  it("generates baseline drills on cold start, ~75%/25% weak+discovery drills when tracked, and 100% custom drills when pinned", () => {
+    // Cold start baseline
+    const baseline = generateDynamicExercise(
+      {},
+      { mode: "words", focusCount: 4, length: "short", seed: 11 },
+      {},
+      {}
+    );
+    expect(baseline.mode).toBe("words");
+    expect(baseline.isBaseline).toBe(true);
+    expect(baseline.text.split(" ")).toHaveLength(12);
+
+    // Populated word stats -> auto-curated mix of weak + fresh discovery words
+    const wordStats: Record<string, WordStat> = {
+      rhythm: {
+        word: "rhythm",
+        attempts: 2,
+        totalChars: 12,
+        errors: 4,
+        totalLatencyMs: 4200,
+        latencySamples: 12,
+        recentAttempts: [
+          { chars: 6, errors: 2, avgLatencyMs: 360 },
+          { chars: 6, errors: 2, avgLatencyMs: 340 },
+        ],
+        lastPracticedAt: 1000,
+      },
+      awkward: {
+        word: "awkward",
+        attempts: 1,
+        totalChars: 7,
+        errors: 2,
+        totalLatencyMs: 2450,
+        latencySamples: 7,
+        recentAttempts: [{ chars: 7, errors: 2, avgLatencyMs: 350 }],
+        lastPracticedAt: 1000,
+      },
+      simple: {
+        word: "simple",
+        attempts: 3,
+        totalChars: 18,
+        errors: 0,
+        totalLatencyMs: 2880,
+        latencySamples: 18,
+        recentAttempts: [{ chars: 6, errors: 0, avgLatencyMs: 160 }],
+        lastPracticedAt: 1000,
+      },
+    };
+
+    const curated = generateDynamicExercise(
+      {},
+      {
+        mode: "words",
+        focusCount: 2,
+        length: "medium",
+        wordFocus: "combined",
+        seed: 77,
+      },
+      {},
+      wordStats
+    );
+    expect(curated.isBaseline).toBe(false);
+    expect(curated.targetWords).toEqual(["rhythm", "awkward"]);
+    expect(curated.discoveryWords?.length).toBe(5); // 25% of 20
+    const tokens = curated.text.split(" ");
+    expect(tokens).toHaveLength(20);
+    // Every targeted weak word appears at least once
+    expect(tokens).toContain("rhythm");
+    expect(tokens).toContain("awkward");
+    // Discovery words are fresh (unseen in wordStats) and from WORD_BANK
+    for (const dw of curated.discoveryWords ?? []) {
+      expect(WORD_BANK_SET.has(dw)).toBe(true);
+      expect(wordStats[dw]).toBeUndefined();
+      expect(tokens).toContain(dw);
+    }
+    // No back-to-back identical words
+    for (let i = 1; i < tokens.length; i++) {
+      expect(tokens[i]).not.toBe(tokens[i - 1]);
+    }
+
+    // Custom pinned words (including a word outside WORD_BANK) -> 100% pinned words
+    const custom = generateDynamicExercise(
+      {},
+      {
+        mode: "words",
+        focusCount: 4,
+        length: "short",
+        customWords: ["kubernetes", "rhythm"],
+        seed: 99,
+      },
+      {},
+      wordStats
+    );
+    expect(custom.isBaseline).toBe(false);
+    expect(custom.targetWords).toEqual(["kubernetes", "rhythm"]);
+    expect(custom.discoveryWords).toEqual([]);
+    const customTokens = custom.text.split(" ");
+    expect(customTokens).toHaveLength(12);
+    for (let i = 0; i < customTokens.length; i++) {
+      expect(["kubernetes", "rhythm"]).toContain(customTokens[i]);
+      if (i > 0) {
+        expect(customTokens[i]).not.toBe(customTokens[i - 1]);
+      }
     }
   });
 });

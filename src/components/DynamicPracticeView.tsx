@@ -8,8 +8,10 @@ import {
   Link2,
   Plus,
   RotateCcw,
+  Search,
   Sparkles,
   Target,
+  Type,
   X,
 } from "lucide-react";
 
@@ -28,12 +30,16 @@ import {
   getAllKeyReports,
   getRankedWeakBigrams,
   getRankedWeakKeys,
+  getRankedWeakWords,
   type BigramStat,
   type BigramWeaknessReport,
   type DynamicExerciseConfig,
   type DynamicPracticeMode,
   type KeyStat,
   type WeaknessStatus,
+  type WordFocusCriterion,
+  type WordStat,
+  type WordWeaknessReport,
 } from "@/lib/weakness";
 import { countBigramWords } from "@/lib/word-bank";
 import type { SessionRecord } from "@/lib/storage";
@@ -44,6 +50,7 @@ interface DynamicPracticeViewProps {
   onModeChange: (mode: DynamicPracticeMode) => void;
   keyStats: Record<string, KeyStat>;
   bigramStats: Record<string, BigramStat>;
+  wordStats: Record<string, WordStat>;
   recentSessions: SessionRecord[];
   dynamicSessionsCompleted: number;
   onStartDynamic: (config: DynamicExerciseConfig) => void;
@@ -51,6 +58,14 @@ interface DynamicPracticeViewProps {
 }
 
 const FOCUS_COUNTS = [2, 4, 6, 8];
+const WORD_FOCUS_OPTIONS: Array<{
+  value: WordFocusCriterion;
+  label: string;
+}> = [
+  { value: "combined", label: "Combined" },
+  { value: "accuracy", label: "Least Accurate" },
+  { value: "speed", label: "Slowest" },
+];
 const LENGTH_OPTIONS: Array<{
   value: DynamicExerciseConfig["length"];
   label: string;
@@ -91,6 +106,7 @@ export function DynamicPracticeView({
   onModeChange,
   keyStats,
   bigramStats,
+  wordStats,
   recentSessions,
   dynamicSessionsCompleted,
   onStartDynamic,
@@ -100,8 +116,13 @@ export function DynamicPracticeView({
   const [length, setLength] = useState<DynamicExerciseConfig["length"]>("medium");
   const [customKeys, setCustomKeys] = useState<string[]>([]);
   const [customBigrams, setCustomBigrams] = useState<string[]>([]);
+  const [customWords, setCustomWords] = useState<string[]>([]);
+  const [wordFocus, setWordFocus] = useState<WordFocusCriterion>("combined");
   const [comboInput, setComboInput] = useState("");
   const [comboFilter, setComboFilter] = useState<"word-ready" | "all">("word-ready");
+  const [wordInput, setWordInput] = useState("");
+  const [wordSearch, setWordSearch] = useState("");
+  const [wordStatusFilter, setWordStatusFilter] = useState<"all" | "weak" | "slow">("all");
 
   // Single-key reports
   const allReports = useMemo(() => getAllKeyReports(keyStats), [keyStats]);
@@ -125,6 +146,16 @@ export function DynamicPracticeView({
     [allRankedBigrams]
   );
 
+  // Word reports
+  const rankedWeakWords = useMemo(
+    () => getRankedWeakWords(wordStats, wordFocus),
+    [wordStats, wordFocus]
+  );
+  const reportByWord = useMemo(
+    () => new Map(rankedWeakWords.map((r) => [r.word, r])),
+    [rankedWeakWords]
+  );
+
   const hasEnoughKeyData = rankedWeakKeys.length >= 2;
   const autoTargetKeys = rankedWeakKeys.slice(0, focusCount).map((r) => r.key);
   const activeTargetKeys = customKeys.length > 0 ? customKeys : autoTargetKeys;
@@ -135,6 +166,36 @@ export function DynamicPracticeView({
     .map((r) => r.bigram);
   const activeTargetBigrams =
     customBigrams.length > 0 ? customBigrams : autoTargetBigrams;
+
+  const hasEnoughWordData = rankedWeakWords.length >= 2;
+  const autoTargetWords = rankedWeakWords.slice(0, focusCount).map((r) => r.word);
+  const activeTargetWords = customWords.length > 0 ? customWords : autoTargetWords;
+
+  const weakWordCount = useMemo(
+    () => rankedWeakWords.filter((w) => w.status === "weak").length,
+    [rankedWeakWords]
+  );
+
+  const allWordsPerfectAccuracy = useMemo(
+    () =>
+      rankedWeakWords.length > 0 &&
+      rankedWeakWords.every((w) => w.recentAccuracy === 100),
+    [rankedWeakWords]
+  );
+
+  const visibleWords: WordWeaknessReport[] = useMemo(() => {
+    const query = wordSearch.trim().toLowerCase();
+    return rankedWeakWords.filter((item) => {
+      if (query && !item.word.includes(query)) return false;
+      if (wordStatusFilter === "weak") {
+        return item.status === "weak" || item.status === "developing";
+      }
+      if (wordStatusFilter === "slow") {
+        return item.reason === "Slow to type" || item.reason === "High errors & slow";
+      }
+      return true;
+    });
+  }, [rankedWeakWords, wordSearch, wordStatusFilter]);
 
   const visibleBigrams: BigramWeaknessReport[] =
     comboFilter === "word-ready" ? wordReadyBigrams : allRankedBigrams;
@@ -154,12 +215,29 @@ export function DynamicPracticeView({
     );
   };
 
+  const toggleCustomWord = (word: string) => {
+    const normalized = word.toLowerCase();
+    setCustomWords((prev) =>
+      prev.includes(normalized)
+        ? prev.filter((w) => w !== normalized)
+        : [...prev, normalized]
+    );
+  };
+
   const handleAddCustomCombo = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = comboInput.trim().toLowerCase();
     if (!/^[a-z]{2}$/.test(cleaned)) return;
     setCustomBigrams((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
     setComboInput("");
+  };
+
+  const handleAddCustomWord = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = wordInput.trim().toLowerCase();
+    if (!/^[a-z]{2,}$/.test(cleaned)) return;
+    setCustomWords((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+    setWordInput("");
   };
 
   const handleLaunchKeys = () => {
@@ -182,10 +260,21 @@ export function DynamicPracticeView({
     });
   };
 
+  const handleLaunchWords = () => {
+    onStartDynamic({
+      mode: "words",
+      focusCount,
+      length,
+      wordFocus,
+      customWords: customWords.length > 0 ? customWords : undefined,
+      seed: Date.now(),
+    });
+  };
+
   return (
     <div className="flex flex-col gap-6">
       {/* Focus Mode Selector */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <button
           type="button"
           onClick={() => onModeChange("keys")}
@@ -219,6 +308,24 @@ export function DynamicPracticeView({
           <div className="flex items-center gap-2 font-semibold text-sm sm:text-base">
             <Link2 className="size-4 text-primary" />
             <span>Key Combinations</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onModeChange("words")}
+          data-mode="words"
+          aria-pressed={activeMode === "words"}
+          className={cn(
+            "text-left rounded-xl border px-4 py-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            activeMode === "words"
+              ? "border-primary bg-card ring-1 ring-primary/25 shadow-xs"
+              : "bg-muted/25 hover:bg-muted/40 border-border"
+          )}
+        >
+          <div className="flex items-center gap-2 font-semibold text-sm sm:text-base">
+            <Type className="size-4 text-primary" />
+            <span>Words</span>
           </div>
         </button>
       </div>
@@ -465,7 +572,7 @@ export function DynamicPracticeView({
             </CardContent>
           </Card>
         </>
-      ) : (
+      ) : activeMode === "bigrams" ? (
         /* MODE 2: KEY COMBINATIONS (BIGRAM WORD DRILLS) */
         <>
           <Card className="py-6 gap-5">
@@ -760,6 +867,358 @@ export function DynamicPracticeView({
             </CardContent>
           </Card>
         </>
+      ) : (
+        /* MODE 3: WEAK WORDS COACH */
+        <>
+          <Card className="py-6 gap-5">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Type className="size-5 text-primary" />
+                  <CardTitle className="text-lg sm:text-xl">Words Coach</CardTitle>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="secondary">
+                    {rankedWeakWords.length} words tracked
+                  </Badge>
+                  {weakWordCount > 0 && (
+                    <Badge variant="outline">{weakWordCount} weak</Badge>
+                  )}
+                </div>
+              </div>
+              <CardDescription>
+                Tracks character accuracy and length-normalized speed (WPM) for every
+                real English word you type across Words and Key Combinations drills.
+                Auto-curated drills pair your weakest words (~75%) with fresh discovery
+                words (~25%).
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="flex flex-col gap-5">
+              {!hasEnoughWordData && customWords.length === 0 ? (
+                <div className="rounded-xl border border-dashed bg-muted/25 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="flex flex-col gap-1">
+                    <div className="font-medium text-sm">
+                      Run a Baseline Word Drill to map your weakest & slowest words
+                    </div>
+                    <p className="text-xs sm:text-sm text-muted-foreground max-w-xl">
+                      Type a short set of real English words to immediately measure your
+                      per-word accuracy and WPM—or pin any custom words below to practice
+                      right away.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button onClick={handleLaunchWords}>
+                      <Activity className="size-4" />
+                      Run Baseline Word Drill
+                      <ArrowRight className="size-4" />
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-4">
+                  <div className="rounded-xl border bg-muted/25 p-4 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-medium">
+                        <Target className="size-4 text-primary" />
+                        <span>
+                          {customWords.length > 0
+                            ? `Custom words (${customWords.length})`
+                            : wordFocus === "accuracy"
+                              ? `Next drill targets your ${activeTargetWords.length} least accurate words + fresh discovery words`
+                              : wordFocus === "speed"
+                                ? `Next drill targets your ${activeTargetWords.length} slowest words + fresh discovery words`
+                                : `Next drill targets your ${activeTargetWords.length} weakest words + fresh discovery words`}
+                        </span>
+                      </div>
+
+                      {customWords.length > 0 ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setCustomWords([])}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          Reset to Auto Weakest
+                        </Button>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            Target:
+                          </span>
+                          <div className="inline-flex rounded-lg border p-0.5 bg-background/70">
+                            {WORD_FOCUS_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setWordFocus(opt.value)}
+                                className={cn(
+                                  "px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer",
+                                  wordFocus === opt.value
+                                    ? "bg-primary text-primary-foreground shadow-xs"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {customWords.length === 0 &&
+                      wordFocus === "accuracy" &&
+                      allWordsPerfectAccuracy && (
+                        <p className="text-xs text-muted-foreground">
+                          All tracked words are currently at 100% accuracy — ordering by
+                          slowest speed first and mixing in fresh words to test.
+                        </p>
+                      )}
+
+                    <div className="flex flex-wrap gap-2">
+                      {activeTargetWords.map((word) => {
+                        const report = reportByWord.get(word);
+                        return (
+                          <div
+                            key={word}
+                            className="flex items-center gap-2 rounded-lg border bg-card px-3 py-1.5"
+                          >
+                            <span className="font-mono text-sm font-bold">{word}</span>
+                            {report ? (
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {report.recentAccuracy}% acc
+                                {report.avgWpm !== null ? ` · ${report.avgWpm} WPM` : ""}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                custom word
+                              </span>
+                            )}
+                            {customWords.includes(word) && (
+                              <button
+                                type="button"
+                                onClick={() => toggleCustomWord(word)}
+                                aria-label={`Remove ${word}`}
+                                className="text-muted-foreground hover:text-foreground cursor-pointer"
+                              >
+                                <X className="size-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center gap-4">
+                      {customWords.length === 0 && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            Focus words:
+                          </span>
+                          <div className="inline-flex rounded-lg border p-0.5 bg-muted/40">
+                            {FOCUS_COUNTS.map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => setFocusCount(n)}
+                                className={cn(
+                                  "px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer",
+                                  focusCount === n
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-muted-foreground">
+                          Length:
+                        </span>
+                        <div className="inline-flex rounded-lg border p-0.5 bg-muted/40">
+                          {LENGTH_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setLength(opt.value)}
+                              title={opt.wordHint}
+                              className={cn(
+                                "px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer",
+                                length === opt.value
+                                  ? "bg-background text-foreground shadow-xs"
+                                  : "text-muted-foreground hover:text-foreground"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <Button size="lg" onClick={handleLaunchWords}>
+                      <Sparkles className="size-4" />
+                      {customWords.length > 0
+                        ? "Start Custom Word Drill"
+                        : "Start Word Drill"}
+                      <ArrowRight className="size-4" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Tracked Words Explorer + Custom Word Pin + Search */}
+          <Card className="py-5 gap-4">
+            <CardHeader className="pb-0">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base">Tracked Words</CardTitle>
+                  <CardDescription className="text-xs mt-0.5">
+                    Click any tracked word to pin it for a custom drill, or pin any
+                    alphabetic word directly (even outside the built-in dictionary).
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <form
+                    onSubmit={handleAddCustomWord}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={wordInput}
+                      onChange={(e) =>
+                        setWordInput(
+                          e.target.value.replace(/[^a-zA-Z]/g, "").slice(0, 24)
+                        )
+                      }
+                      placeholder="Pin a word..."
+                      aria-label="Pin a custom word"
+                      className="h-8 w-32 rounded-md border bg-background px-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      size="sm"
+                      disabled={wordInput.trim().length < 2}
+                    >
+                      <Plus className="size-3.5" />
+                      Pin
+                    </Button>
+                  </form>
+                </div>
+              </div>
+
+              {rankedWeakWords.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
+                  <div className="relative flex-1 min-w-[180px] max-w-xs">
+                    <Search className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={wordSearch}
+                      onChange={(e) => setWordSearch(e.target.value)}
+                      placeholder="Search tracked words..."
+                      aria-label="Search tracked words"
+                      className="h-8 w-full rounded-md border bg-background pl-8 pr-7 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    {wordSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setWordSearch("")}
+                        aria-label="Clear search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="inline-flex rounded-lg border p-0.5 bg-muted/40 text-xs">
+                    {(
+                      [
+                        { value: "all", label: `All (${rankedWeakWords.length})` },
+                        { value: "weak", label: "Needs Work" },
+                        { value: "slow", label: "Slow" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setWordStatusFilter(opt.value)}
+                        className={cn(
+                          "px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer",
+                          wordStatusFilter === opt.value
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </CardHeader>
+
+            <CardContent>
+              {rankedWeakWords.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-3">
+                  No words tracked yet. Run a Baseline Word Drill above (or complete a
+                  Key Combinations drill) to start building your per-word profile, or pin
+                  a custom word like{" "}
+                  <span className="font-mono text-foreground">rhythm</span> right away.
+                </p>
+              ) : visibleWords.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-3">
+                  No tracked words match your current search or filter.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    {visibleWords.slice(0, 60).map((item) => {
+                      const isSelected = customWords.includes(item.word);
+                      return (
+                        <button
+                          key={item.word}
+                          type="button"
+                          onClick={() => toggleCustomWord(item.word)}
+                          title={`${item.word}: ${item.reason} (${item.attempts} ${item.attempts === 1 ? "attempt" : "attempts"}, ${item.errors} ${item.errors === 1 ? "miss" : "misses"})`}
+                          className={cn(
+                            "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-all cursor-pointer hover:brightness-95 dark:hover:brightness-110",
+                            getStatusClasses(item.status, isSelected)
+                          )}
+                        >
+                          <span className="font-mono font-bold text-sm">
+                            {item.word}
+                          </span>
+                          <span className="tabular-nums opacity-85">
+                            {item.recentAccuracy}%
+                            {item.avgWpm !== null ? ` · ${item.avgWpm} WPM` : ""}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {visibleWords.length > 60 && (
+                    <p className="text-xs text-muted-foreground pt-1">
+                      Showing top 60 of {visibleWords.length} matching words. Use search
+                      to find a specific word.
+                    </p>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </>
       )}
 
       {/* Bottom Grid: Priority Weaknesses (mode-aware) + Recent Sessions */}
@@ -771,13 +1230,25 @@ export function DynamicPracticeView({
               <CardTitle className="text-base">
                 {activeMode === "keys"
                   ? "Priority Weak Keys"
-                  : "Priority Weak Combinations"}
+                  : activeMode === "bigrams"
+                    ? "Priority Weak Combinations"
+                    : wordFocus === "accuracy"
+                      ? "Least Accurate Words"
+                      : wordFocus === "speed"
+                        ? "Slowest Words"
+                        : "Priority Weak Words"}
               </CardTitle>
             </div>
             <CardDescription className="text-xs">
               {activeMode === "keys"
                 ? "Ranked by combined recent miss rate, overall accuracy, and response speed."
-                : "Ranked by transition miss rate and delay when moving from the first key to the second."}
+                : activeMode === "bigrams"
+                  ? "Ranked by transition miss rate and delay when moving from the first key to the second."
+                  : wordFocus === "accuracy"
+                    ? "Ranked by lowest recent character accuracy across tracked words."
+                    : wordFocus === "speed"
+                      ? "Ranked by lowest length-normalized typing speed (WPM)."
+                      : "Ranked by combined character error rate and length-normalized typing speed."}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -811,29 +1282,64 @@ export function DynamicPracticeView({
                   ))}
                 </div>
               )
-            ) : wordReadyBigrams.length === 0 ? (
+            ) : activeMode === "bigrams" ? (
+              wordReadyBigrams.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-4">
+                  No word-ready 2-key combinations assessed yet. Run a Baseline Word Drill
+                  to start ranking your weakest transitions.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {wordReadyBigrams.slice(0, 6).map((item) => (
+                    <div key={item.bigram} className="flex items-center gap-3 text-sm">
+                      <span className="inline-flex h-8 px-2 shrink-0 items-center justify-center rounded-md border bg-muted/50 font-mono text-xs font-bold uppercase">
+                        {item.firstKey}→{item.secondKey}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                          <span className="font-medium truncate">
+                            {item.reason}{" "}
+                            <span className="font-normal text-muted-foreground">
+                              ({item.matchingWordCount} words)
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground tabular-nums shrink-0">
+                            {item.recentAccuracy}% acc
+                            {item.avgLatencyMs ? ` · ${item.avgLatencyMs}ms` : ""}
+                          </span>
+                        </div>
+                        <Progress
+                          value={Math.max(6, item.weaknessScore)}
+                          className="h-1.5"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : rankedWeakWords.length === 0 ? (
               <p className="text-sm text-muted-foreground py-4">
-                No word-ready 2-key combinations assessed yet. Run a Baseline Word Drill
-                to start ranking your weakest transitions.
+                No words tracked yet. Run a Baseline Word Drill to start ranking your
+                least accurate and slowest words.
               </p>
             ) : (
               <div className="flex flex-col gap-3">
-                {wordReadyBigrams.slice(0, 6).map((item) => (
-                  <div key={item.bigram} className="flex items-center gap-3 text-sm">
-                    <span className="inline-flex h-8 px-2 shrink-0 items-center justify-center rounded-md border bg-muted/50 font-mono text-xs font-bold uppercase">
-                      {item.firstKey}→{item.secondKey}
+                {rankedWeakWords.slice(0, 6).map((item) => (
+                  <div key={item.word} className="flex items-center gap-3 text-sm">
+                    <span className="inline-flex h-8 px-2.5 shrink-0 items-center justify-center rounded-md border bg-muted/50 font-mono text-xs font-bold">
+                      {item.word}
                     </span>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2 text-xs mb-1">
                         <span className="font-medium truncate">
                           {item.reason}{" "}
                           <span className="font-normal text-muted-foreground">
-                            ({item.matchingWordCount} words)
+                            ({item.attempts}×)
                           </span>
                         </span>
                         <span className="text-muted-foreground tabular-nums shrink-0">
                           {item.recentAccuracy}% acc
-                          {item.avgLatencyMs ? ` · ${item.avgLatencyMs}ms` : ""}
+                          {item.avgWpm !== null ? ` · ${item.avgWpm} WPM` : ""}
                         </span>
                       </div>
                       <Progress
@@ -878,7 +1384,9 @@ export function DynamicPracticeView({
                           {session.mode === "dynamic"
                             ? session.dynamicMode === "bigrams"
                               ? "Combos"
-                              : "Keys"
+                              : session.dynamicMode === "words"
+                                ? "Words"
+                                : "Keys"
                             : "Course"}
                         </Badge>
                       </div>

@@ -25,9 +25,11 @@ import { cn } from "@/lib/utils";
 import {
   calculateAccuracy,
   calculateWpm,
+  clampLatencyMs,
   evaluateKeystroke,
 } from "@/lib/typing-engine";
 import type { KeyboardFeatures } from "@/lib/curriculum";
+import { msPerCharToWpm } from "@/lib/weakness";
 import type { KeystrokeSample } from "@/lib/storage";
 
 export interface SessionCompletionData {
@@ -46,6 +48,7 @@ interface TypingStageProps {
   badgeLabel?: string;
   focusKeys: string[];
   targetBigrams?: string[];
+  targetWords?: string[];
   tip?: string;
   text: string;
   showKeyboard: boolean;
@@ -101,6 +104,7 @@ export function TypingStage({
   badgeLabel,
   focusKeys,
   targetBigrams,
+  targetWords,
   tip,
   text,
   showKeyboard,
@@ -464,7 +468,84 @@ export function TypingStage({
       .slice(0, 12);
   }, [completedData, targetBigrams]);
 
+  const sessionWordBreakdown = useMemo(() => {
+    if (!completedData || targetWords === undefined) return [];
+    const targetSet = new Set(targetWords.map((w) => w.toLowerCase()));
+    const map = new Map<
+      string,
+      {
+        word: string;
+        attempts: number;
+        chars: number;
+        errors: number;
+        totalLatencyMs: number;
+        latencySamples: number;
+        isTarget: boolean;
+      }
+    >();
+
+    let wordChars = "";
+    let wordErrors = 0;
+    let wordLatencyMs = 0;
+    let wordLatencySamples = 0;
+
+    const flush = () => {
+      if (wordChars.length >= 2) {
+        const existing = map.get(wordChars) ?? {
+          word: wordChars,
+          attempts: 0,
+          chars: 0,
+          errors: 0,
+          totalLatencyMs: 0,
+          latencySamples: 0,
+          isTarget: targetSet.has(wordChars),
+        };
+        existing.attempts += 1;
+        existing.chars += wordChars.length;
+        existing.errors += wordErrors;
+        existing.totalLatencyMs += wordLatencyMs;
+        existing.latencySamples += wordLatencySamples;
+        map.set(wordChars, existing);
+      }
+      wordChars = "";
+      wordErrors = 0;
+      wordLatencyMs = 0;
+      wordLatencySamples = 0;
+    };
+
+    for (const s of completedData.samples) {
+      const ch = s.expectedKey.toLowerCase();
+      if (ch === " ") {
+        flush();
+      } else if (ch >= "a" && ch <= "z") {
+        wordChars += ch;
+        wordErrors += s.mistakesOnChar;
+        if (s.latencyMs !== null && s.latencyMs > 0) {
+          wordLatencyMs += clampLatencyMs(s.latencyMs);
+          wordLatencySamples += 1;
+        }
+      }
+    }
+    flush();
+
+    return Array.from(map.values())
+      .sort((a, b) => {
+        const accA = a.chars / (a.chars + a.errors);
+        const accB = b.chars / (b.chars + b.errors);
+        if (accA !== accB) return accA - accB;
+        const avgLatA =
+          a.latencySamples > 0 ? a.totalLatencyMs / a.latencySamples : 0;
+        const avgLatB =
+          b.latencySamples > 0 ? b.totalLatencyMs / b.latencySamples : 0;
+        if (avgLatB !== avgLatA) return avgLatB - avgLatA;
+        if (a.isTarget !== b.isTarget) return a.isTarget ? -1 : 1;
+        return b.attempts - a.attempts;
+      })
+      .slice(0, 16);
+  }, [completedData, targetWords]);
+
   const isBigramSession = targetBigrams !== undefined;
+  const isWordSession = targetWords !== undefined;
 
   const handleRestartSame = () => {
     resetInternalState();
@@ -580,6 +661,19 @@ export function TypingStage({
                       ))}
                     </div>
                   )}
+                  {targetWords && targetWords.length > 0 && (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {targetWords.map((w) => (
+                        <Badge
+                          key={w}
+                          variant="secondary"
+                          className="font-mono text-[11px] px-1.5"
+                        >
+                          {w}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
                   {!startedAt && (
                     <Badge variant="outline" className="font-normal">
                       Start typing to begin timer
@@ -680,8 +774,8 @@ export function TypingStage({
               <CardTitle className="text-xl">Exercise Complete!</CardTitle>
             </div>
             <CardDescription>
-              Your per-key and 2-key combination accuracy and transition times have been
-              saved to your Dynamic Weakness Coach profile.
+              Your per-key, 2-key combination, and word accuracy and speed stats have
+              been saved to your Dynamic Weakness Coach profile.
             </CardDescription>
           </CardHeader>
 
@@ -757,7 +851,50 @@ export function TypingStage({
               </>
             )}
 
-            {!isBigramSession && sessionKeyBreakdown.length > 0 && (
+            {isWordSession && sessionWordBreakdown.length > 0 && (
+              <>
+                <Separator />
+                <div>
+                  <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-2.5">
+                    Word Breakdown (This Run)
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {sessionWordBreakdown.map((item) => {
+                      const acc = Math.round(
+                        (item.chars / (item.chars + item.errors)) * 100
+                      );
+                      const avgLat =
+                        item.latencySamples > 0
+                          ? item.totalLatencyMs / item.latencySamples
+                          : null;
+                      const wpm = msPerCharToWpm(avgLat);
+                      return (
+                        <div
+                          key={item.word}
+                          className={cn(
+                            "flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm",
+                            item.errors > 0
+                              ? "border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/25"
+                              : item.isTarget
+                                ? "border-primary/35 bg-primary/5"
+                                : "bg-card"
+                          )}
+                        >
+                          <span className="font-mono font-semibold">{item.word}</span>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {acc}%
+                            {item.errors > 0 && ` (${item.errors} miss)`}
+                            {wpm !== null && ` · ${wpm} WPM`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {!isBigramSession && !isWordSession && sessionKeyBreakdown.length > 0 && (
               <>
                 <Separator />
                 <div>

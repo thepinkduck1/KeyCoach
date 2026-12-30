@@ -163,12 +163,14 @@ export function App() {
     (
       config: DynamicExerciseConfig,
       currentKeyStats = progress.keyStats,
-      currentBigramStats = progress.bigramStats
+      currentBigramStats = progress.bigramStats,
+      currentWordStats = progress.wordStats
     ) => {
       const exercise = generateDynamicExercise(
         currentKeyStats,
         config,
-        currentBigramStats
+        currentBigramStats,
+        currentWordStats
       );
       setActiveTab("dynamic");
       setDynamicMode(config.mode);
@@ -178,7 +180,7 @@ export function App() {
         exercise,
       });
     },
-    [progress.keyStats, progress.bigramStats]
+    [progress.keyStats, progress.bigramStats, progress.wordStats]
   );
 
   const handleSessionComplete = useCallback(
@@ -231,7 +233,8 @@ export function App() {
         const exercise = generateDynamicExercise(
           progress.keyStats,
           nextConfig,
-          progress.bigramStats
+          progress.bigramStats,
+          progress.wordStats
         );
         setActiveSession({
           mode: "dynamic",
@@ -240,7 +243,7 @@ export function App() {
         });
       }
     },
-    [activeSession, progress.keyStats, progress.bigramStats]
+    [activeSession, progress.keyStats, progress.bigramStats, progress.wordStats]
   );
 
   const handleResetAll = () => {
@@ -405,8 +408,8 @@ export function App() {
                   <DialogTitle>Reset all progress?</DialogTitle>
                   <DialogDescription>
                     This clears all completed course lessons, session history, and
-                    per-key & combination weakness statistics stored in your browser.
-                    This cannot be undone.
+                    per-key, combination, and word weakness statistics stored in your
+                    browser. This cannot be undone.
                   </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -479,17 +482,20 @@ export function App() {
               }
               badgeLabel={
                 activeSession.exercise.isBaseline
-                  ? activeSession.exercise.mode === "bigrams"
-                    ? "Word Diagnostic"
-                    : "Diagnostic"
+                  ? activeSession.exercise.mode === "keys"
+                    ? "Diagnostic"
+                    : "Word Diagnostic"
                   : undefined
               }
               focusKeys={activeSession.exercise.targetKeys}
               targetBigrams={activeSession.exercise.targetBigrams}
+              targetWords={activeSession.exercise.targetWords}
               tip={
                 activeSession.exercise.mode === "bigrams"
                   ? "Highlighted pairs show your targeted 2-key transitions. Focus on smooth, accurate flow across each combination."
-                  : "Focus on clean first-try accuracy. Every completion recalibrates your weakest keys."
+                  : activeSession.exercise.mode === "words"
+                    ? "Type naturally and cleanly. Every completed word updates your per-word accuracy and WPM profile."
+                    : "Focus on clean first-try accuracy. Every completion recalibrates your weakest keys."
               }
               text={activeSession.exercise.text}
               showKeyboard={keyboardSettings.showKeyboard}
@@ -498,15 +504,16 @@ export function App() {
               onBack={() => setActiveSession(null)}
               onRestart={handleRestartActive}
               nextActionLabel={
-                activeSession.exercise.mode === "bigrams"
-                  ? "Next Curated Word Drill"
-                  : "Next Curated Key Drill"
+                activeSession.exercise.mode === "keys"
+                  ? "Next Curated Key Drill"
+                  : "Next Curated Word Drill"
               }
               onNextAction={() =>
                 startDynamicDrill(
                   { ...activeSession.config, seed: Date.now() },
                   progress.keyStats,
-                  progress.bigramStats
+                  progress.bigramStats,
+                  progress.wordStats
                 )
               }
             />
@@ -543,6 +550,7 @@ export function App() {
                 onModeChange={setDynamicMode}
                 keyStats={progress.keyStats}
                 bigramStats={progress.bigramStats}
+                wordStats={progress.wordStats}
                 recentSessions={progress.recentSessions}
                 dynamicSessionsCompleted={progress.dynamicSessionsCompleted}
                 onStartDynamic={(cfg) => startDynamicDrill(cfg)}
