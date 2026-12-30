@@ -494,7 +494,7 @@ export function App() {
                 activeSession.exercise.mode === "bigrams"
                   ? "Highlighted pairs show your targeted 2-key transitions. Focus on smooth, accurate flow across each combination."
                   : activeSession.exercise.mode === "words"
-                    ? "Type naturally and cleanly. Every completed word updates your per-word accuracy and WPM profile."
+                    ? undefined
                     : "Focus on clean first-try accuracy. Every completion recalibrates your weakest keys."
               }
               text={activeSession.exercise.text}

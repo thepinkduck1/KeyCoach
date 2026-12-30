@@ -644,9 +644,28 @@ export function TypingStage({
       {!completedData ? (
         <Card className="py-4 gap-3">
           <CardContent className="px-5 sm:px-7">
-            {tip && (
+            {(tip ||
+              (targetBigrams && targetBigrams.length > 0) ||
+              (targetWords && targetWords.length > 0) ||
+              !startedAt) && (
               <div className="text-xs sm:text-sm text-muted-foreground mb-3 flex items-center justify-between gap-2 flex-wrap">
-                <span>{tip}</span>
+                {tip ? (
+                  <span>{tip}</span>
+                ) : targetWords && targetWords.length > 0 ? (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {targetWords.map((w) => (
+                      <Badge
+                        key={w}
+                        variant="secondary"
+                        className="font-mono text-[11px] px-1.5"
+                      >
+                        {w}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <span />
+                )}
                 <div className="flex items-center gap-2">
                   {targetBigrams && targetBigrams.length > 0 && (
                     <div className="flex items-center gap-1">
@@ -661,7 +680,7 @@ export function TypingStage({
                       ))}
                     </div>
                   )}
-                  {targetWords && targetWords.length > 0 && (
+                  {tip && targetWords && targetWords.length > 0 && (
                     <div className="flex items-center gap-1 flex-wrap">
                       {targetWords.map((w) => (
                         <Badge
