@@ -2,11 +2,20 @@ import { describe, expect, it } from "vitest";
 import {
   COURSE_LESSONS,
   COURSE_SECTIONS,
+  COURSES,
   generateLessonText,
+  getCourseById,
   getLessonById,
+  getLessonKeyboardFeatures,
   getNextLesson,
 } from "../curriculum";
-import { ALL_LETTERS, calculateAccuracy, calculateWpm } from "../typing-engine";
+import {
+  ALL_LETTERS,
+  calculateAccuracy,
+  calculateWpm,
+  evaluateKeystroke,
+  getCharKeyInfo,
+} from "../typing-engine";
 import {
   computeKeyWeakness,
   generateDynamicExercise,
@@ -19,14 +28,17 @@ import { applySessionToProgress, createInitialProgress } from "../storage";
 import { findWordsWithBigram, WORD_BANK } from "../word-bank";
 
 describe("curriculum", () => {
-  it("starts with F & J and covers all 26 letters across Home, Top, and Bottom rows", () => {
-    expect(COURSE_LESSONS[0].id).toBe("home-fj");
-    expect(COURSE_LESSONS[0].focusKeys).toEqual(["f", "j"]);
+  it("starts with F & J and covers all 26 letters across Home, Top, and Bottom rows in Course 1", () => {
+    const fundamentals = getCourseById("touch-typing-fundamentals")!;
+    const fundamentalsLessons = fundamentals.sections.flatMap((s) => s.lessons);
+
+    expect(fundamentalsLessons[0].id).toBe("home-fj");
+    expect(fundamentalsLessons[0].focusKeys).toEqual(["f", "j"]);
 
     expect(COURSE_SECTIONS.map((s) => s.id)).toEqual(["home", "top", "bottom"]);
 
     const covered = new Set<string>();
-    for (const lesson of COURSE_LESSONS) {
+    for (const lesson of fundamentalsLessons) {
       if (!lesson.isRowReview) {
         lesson.focusKeys.forEach((k) => covered.add(k));
       }
@@ -34,7 +46,7 @@ describe("curriculum", () => {
     expect(Array.from(covered).sort()).toEqual(ALL_LETTERS);
   });
 
-  it("includes a full-row review at the end of each row section", () => {
+  it("includes a full-row review at the end of each Course 1 row section", () => {
     for (const section of COURSE_SECTIONS) {
       const last = section.lessons[section.lessons.length - 1];
       expect(last.isRowReview).toBe(true);
@@ -47,8 +59,9 @@ describe("curriculum", () => {
     }
   });
 
-  it("generates drills containing only expected lesson keys and spaces", () => {
-    for (const lesson of COURSE_LESSONS) {
+  it("generates Course 1 drills containing only expected lesson keys and spaces", () => {
+    const fundamentalsLessons = COURSE_SECTIONS.flatMap((s) => s.lessons);
+    for (const lesson of fundamentalsLessons) {
       const text = generateLessonText(lesson, 0);
       expect(text.length).toBeGreaterThan(40);
       const allowed = new Set([...lesson.practiceKeys, " "]);
@@ -58,11 +71,295 @@ describe("curriculum", () => {
     }
   });
 
-  it("navigates sequentially via getNextLesson", () => {
-    const first = getLessonById("home-fj");
-    expect(first).toBeDefined();
+  it("defines 4 distinct courses with unique lesson IDs and per-course 1..N numbering", () => {
+    expect(COURSES.map((c) => c.id)).toEqual([
+      "touch-typing-fundamentals",
+      "word-fluency",
+      "capitals-punctuation",
+      "numbers-symbols",
+    ]);
+
+    const seenIds = new Set<string>();
+    for (const course of COURSES) {
+      const lessons = course.sections.flatMap((s) => s.lessons);
+      expect(lessons.length).toBeGreaterThan(0);
+      lessons.forEach((lesson, idx) => {
+        expect(seenIds.has(lesson.id)).toBe(false);
+        seenIds.add(lesson.id);
+        expect(lesson.courseId).toBe(course.id);
+        expect(lesson.order).toBe(idx + 1);
+      });
+    }
+  });
+
+  it("generates strictly lowercase word-only progression in Course 2 (Word Fluency) with increasing word length", () => {
+    const wordCourse = getCourseById("word-fluency")!;
+    expect(wordCourse.sections.length).toBe(4);
+
+    const avgLengthsByUnit: number[] = [];
+
+    for (const section of wordCourse.sections) {
+      let totalLen = 0;
+      let totalWords = 0;
+
+      for (const lesson of section.lessons) {
+        for (let variation = 0; variation < 3; variation++) {
+          const text = generateLessonText(lesson, variation);
+          expect(text).toMatch(/^[a-z]+( [a-z]+)+$/);
+          const words = text.split(" ");
+          expect(words.length).toBeGreaterThanOrEqual(18);
+          for (const w of words) {
+            totalLen += w.length;
+            totalWords += 1;
+          }
+        }
+      }
+      avgLengthsByUnit.push(totalLen / totalWords);
+    }
+
+    // Average word length progresses monotonically across the 4 units
+    expect(avgLengthsByUnit[0]).toBeLessThan(avgLengthsByUnit[1]);
+    expect(avgLengthsByUnit[1]).toBeLessThan(avgLengthsByUnit[2]);
+    expect(avgLengthsByUnit[2]).toBeLessThan(avgLengthsByUnit[3]);
+  });
+
+  it("drills opposite-hand capitals and all 6 simple punctuation marks in Course 3", () => {
+    const leftCapLesson = getLessonById("cap-left-hand")!;
+    const leftCapText = generateLessonText(leftCapLesson, 0);
+    const leftCaps = leftCapText.match(/[A-Z]/g) ?? [];
+    expect(leftCaps.length).toBeGreaterThan(15);
+    for (const ch of leftCaps) {
+      expect(getCharKeyInfo(ch)?.requiredShift).toBe("ShiftRight");
+    }
+
+    const rightCapLesson = getLessonById("cap-right-hand")!;
+    const rightCapText = generateLessonText(rightCapLesson, 0);
+    const rightCaps = rightCapText.match(/[A-Z]/g) ?? [];
+    expect(rightCaps.length).toBeGreaterThan(15);
+    for (const ch of rightCaps) {
+      expect(getCharKeyInfo(ch)?.requiredShift).toBe("ShiftLeft");
+    }
+
+    // Punctuation review must include all 6 marks: : , . ? " '
+    const punctReview = getLessonById("punct-review")!;
+    for (let variation = 0; variation < 3; variation++) {
+      const text = generateLessonText(punctReview, variation);
+      for (const mark of [":", ",", ".", "?", '"', "'"]) {
+        expect(text).toContain(mark);
+      }
+    }
+  });
+
+  it("drills all 10 digits and bridges into all 10 number-row symbols in Course 4", () => {
+    const num47 = getLessonById("num-47")!;
+    const num47Text = generateLessonText(num47, 0);
+    expect(num47Text).toMatch(/^[47 ]+$/);
+
+    const numReview = getLessonById("num-review")!;
+    const numReviewText = generateLessonText(numReview, 0);
+    for (const d of "0123456789") {
+      expect(numReviewText).toContain(d);
+    }
+    // Unshifted numbers unit does not require Shift
+    expect(getLessonKeyboardFeatures(numReview, numReviewText).showShiftKeys).toBe(
+      false
+    );
+    expect(getLessonKeyboardFeatures(numReview, numReviewText).showNumberRow).toBe(
+      true
+    );
+
+    const symReview = getLessonById("sym-review")!;
+    for (let variation = 0; variation < 2; variation++) {
+      const text = generateLessonText(symReview, variation);
+      for (const d of "0123456789") {
+        expect(text).toContain(d);
+      }
+      for (const sym of "!@#$%^&*()") {
+        expect(text).toContain(sym);
+      }
+    }
+  });
+
+  it("ensures every character generated across all lessons and variations is mapped and typeable", () => {
+    for (const lesson of COURSE_LESSONS) {
+      for (let variation = 0; variation < 3; variation++) {
+        const text = generateLessonText(lesson, variation);
+        expect(text.length).toBeGreaterThan(30);
+        for (const ch of text) {
+          expect(
+            getCharKeyInfo(ch),
+            `Unmapped char "${ch}" in lesson ${lesson.id} variation ${variation}`
+          ).toBeDefined();
+        }
+      }
+    }
+  });
+
+  it("navigates seamlessly across all 4 courses via getNextLesson", () => {
+    expect(getLessonById("home-fj")).toBeDefined();
     expect(getNextLesson("home-fj")?.id).toBe("home-dk");
-    expect(getNextLesson("bottom-review")).toBeUndefined();
+    expect(getNextLesson("bottom-review")?.id).toBe("words-short-home");
+    expect(getNextLesson("words-tricky-review")?.id).toBe("cap-left-hand");
+    expect(getNextLesson("punct-review")?.id).toBe("num-47");
+    expect(getNextLesson("sym-review")).toBeUndefined();
+  });
+
+  it("adapts keyboard feature visibility by lesson content", () => {
+    const homeFj = getLessonById("home-fj")!;
+    expect(getLessonKeyboardFeatures(homeFj, generateLessonText(homeFj, 0))).toEqual({
+      showNumberRow: false,
+      showShiftKeys: false,
+      showPunctuationKeys: false,
+      showQuoteKey: false,
+    });
+
+    const wordsShort = getLessonById("words-short-home")!;
+    expect(
+      getLessonKeyboardFeatures(wordsShort, generateLessonText(wordsShort, 0))
+    ).toEqual({
+      showNumberRow: false,
+      showShiftKeys: false,
+      showPunctuationKeys: false,
+      showQuoteKey: false,
+    });
+
+    const capLeft = getLessonById("cap-left-hand")!;
+    expect(getLessonKeyboardFeatures(capLeft, generateLessonText(capLeft, 0))).toEqual({
+      showNumberRow: false,
+      showShiftKeys: true,
+      showPunctuationKeys: false,
+      showQuoteKey: false,
+    });
+
+    const punctQuotes = getLessonById("punct-quotes")!;
+    expect(
+      getLessonKeyboardFeatures(punctQuotes, generateLessonText(punctQuotes, 0))
+    ).toEqual({
+      showNumberRow: false,
+      showShiftKeys: true,
+      showPunctuationKeys: true,
+      showQuoteKey: true,
+    });
+
+    const sym45 = getLessonById("sym-45")!;
+    expect(getLessonKeyboardFeatures(sym45, generateLessonText(sym45, 0))).toEqual({
+      showNumberRow: true,
+      showShiftKeys: true,
+      showPunctuationKeys: false,
+      showQuoteKey: false,
+    });
+  });
+});
+
+describe("opposite-shift enforcement & keystroke evaluation", () => {
+  it("maps shifted characters to their opposite-hand Shift key", () => {
+    // Left-hand keys require Right Shift
+    for (const ch of ["A", "F", "T", "Z", "!", "@", "#", "$", "%"]) {
+      const info = getCharKeyInfo(ch);
+      expect(info?.requiresShift).toBe(true);
+      expect(info?.requiredShift).toBe("ShiftRight");
+    }
+
+    // Right-hand keys require Left Shift
+    for (const ch of ["J", "P", "M", "Y", ":", "?", '"', "^", "&", "*", "(", ")"]) {
+      const info = getCharKeyInfo(ch);
+      expect(info?.requiresShift).toBe(true);
+      expect(info?.requiredShift).toBe("ShiftLeft");
+    }
+
+    // Unshifted keys do not require Shift
+    for (const ch of ["a", "j", " ", ",", ".", "'", "0", "5"]) {
+      const info = getCharKeyInfo(ch);
+      expect(info?.requiresShift).toBe(false);
+      expect(info?.requiredShift).toBeNull();
+    }
+  });
+
+  it("enforces opposite Shift strictly when enabled and allows either Shift when disabled", () => {
+    // Left-hand 'A' with Right Shift -> correct
+    expect(
+      evaluateKeystroke({
+        expected: "A",
+        pressedKey: "A",
+        shiftLeftHeld: false,
+        shiftRightHeld: true,
+        capsLockOn: false,
+        enforceOppositeShift: true,
+      }).status
+    ).toBe("correct");
+
+    // Left-hand 'A' with Left Shift -> wrong_shift
+    const wrongShift = evaluateKeystroke({
+      expected: "A",
+      pressedKey: "A",
+      shiftLeftHeld: true,
+      shiftRightHeld: false,
+      capsLockOn: false,
+      enforceOppositeShift: true,
+    });
+    expect(wrongShift.status).toBe("wrong_shift");
+    if (wrongShift.status === "wrong_shift") {
+      expect(wrongShift.requiredShift).toBe("ShiftRight");
+      expect(wrongShift.wrongShiftUsed).toBe("ShiftLeft");
+    }
+
+    // Same-hand Shift allowed when enforceOppositeShift is turned off
+    expect(
+      evaluateKeystroke({
+        expected: "A",
+        pressedKey: "A",
+        shiftLeftHeld: true,
+        shiftRightHeld: false,
+        capsLockOn: false,
+        enforceOppositeShift: false,
+      }).status
+    ).toBe("correct");
+
+    // Right-hand '?' with Right Shift -> wrong_shift requiring Left Shift
+    const wrongPunctShift = evaluateKeystroke({
+      expected: "?",
+      pressedKey: "?",
+      shiftLeftHeld: false,
+      shiftRightHeld: true,
+      capsLockOn: false,
+      enforceOppositeShift: true,
+    });
+    expect(wrongPunctShift.status).toBe("wrong_shift");
+
+    // Left-hand '$' with Left Shift -> wrong_shift requiring Right Shift
+    const wrongSymbolShift = evaluateKeystroke({
+      expected: "$",
+      pressedKey: "$",
+      shiftLeftHeld: true,
+      shiftRightHeld: false,
+      capsLockOn: false,
+      enforceOppositeShift: true,
+    });
+    expect(wrongSymbolShift.status).toBe("wrong_shift");
+  });
+
+  it("rejects Caps Lock when expecting capitals or lowercase letters", () => {
+    expect(
+      evaluateKeystroke({
+        expected: "A",
+        pressedKey: "A",
+        shiftLeftHeld: false,
+        shiftRightHeld: false,
+        capsLockOn: true,
+        enforceOppositeShift: true,
+      }).status
+    ).toBe("caps_lock");
+
+    expect(
+      evaluateKeystroke({
+        expected: "a",
+        pressedKey: "A",
+        shiftLeftHeld: false,
+        shiftRightHeld: false,
+        capsLockOn: true,
+        enforceOppositeShift: true,
+      }).status
+    ).toBe("caps_lock");
   });
 });
 

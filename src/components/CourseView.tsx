@@ -10,13 +10,14 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
+  COURSE_LESSONS,
   COURSES,
   type CourseLesson,
 } from "@/lib/curriculum";
 import type { LessonProgress } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
-const COLLAPSED_COURSES_STORAGE_KEY = "keycoach_collapsed_courses_v1";
+const COLLAPSED_COURSES_STORAGE_KEY = "keycoach_collapsed_courses_v2";
 const COLLAPSED_UNITS_STORAGE_KEY = "keycoach_collapsed_units_v1";
 
 function loadCollapsedMap(storageKey: string): Record<string, boolean> {
@@ -40,6 +41,13 @@ function saveCollapsedMap(storageKey: string, next: Record<string, boolean>): vo
   }
 }
 
+function formatKeycapLabel(key: string, uppercaseLetters: boolean): string {
+  if (uppercaseLetters && key.length === 1 && key >= "a" && key <= "z") {
+    return key.toUpperCase();
+  }
+  return key;
+}
+
 interface CourseViewProps {
   lessonProgress: Record<string, LessonProgress>;
   onSelectLesson: (lesson: CourseLesson) => void;
@@ -53,9 +61,30 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
     loadCollapsedMap(COLLAPSED_UNITS_STORAGE_KEY)
   );
 
+  const globalNextLesson =
+    COURSE_LESSONS.find((l) => !(lessonProgress[l.id]?.completions > 0)) ??
+    COURSE_LESSONS[0];
+
+  const defaultExpandedCourseId =
+    COURSES.find((course) =>
+      course.sections.some((section) =>
+        section.lessons.some((l) => !(lessonProgress[l.id]?.completions > 0))
+      )
+    )?.id ?? COURSES[0].id;
+
+  const isCourseCollapsedById = (courseId: string): boolean => {
+    if (Object.prototype.hasOwnProperty.call(collapsedCourses, courseId)) {
+      return Boolean(collapsedCourses[courseId]);
+    }
+    return courseId !== defaultExpandedCourseId;
+  };
+
   const toggleCourse = (courseId: string) => {
     setCollapsedCourses((prev) => {
-      const next = { ...prev, [courseId]: !prev[courseId] };
+      const currentCollapsed = Object.prototype.hasOwnProperty.call(prev, courseId)
+        ? Boolean(prev[courseId])
+        : courseId !== defaultExpandedCourseId;
+      const next = { ...prev, [courseId]: !currentCollapsed };
       saveCollapsedMap(COLLAPSED_COURSES_STORAGE_KEY, next);
       return next;
     });
@@ -70,41 +99,76 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
   };
 
   return (
-    <div className="flex flex-col gap-8">
-      {COURSES.map((course) => {
-        const isCourseCollapsed = Boolean(collapsedCourses[course.id]);
+    <div className="flex flex-col gap-6">
+      {COURSES.map((course, courseIdx) => {
+        const isCourseCollapsed = isCourseCollapsedById(course.id);
         const courseLessons = course.sections.flatMap((section) => section.lessons);
-        const recommendedLesson =
-          courseLessons.find((l) => !(lessonProgress[l.id]?.completions > 0)) ??
-          courseLessons[0];
+        const courseCompleted = courseLessons.filter(
+          (l) => (lessonProgress[l.id]?.completions ?? 0) > 0
+        ).length;
+        const allCourseDone = courseCompleted === courseLessons.length;
 
         return (
-          <div key={course.id} className="flex flex-col gap-4">
-            {/* Foldable Course Title */}
+          <div
+            key={course.id}
+            className={cn(
+              "flex flex-col gap-4 rounded-2xl border p-4 sm:p-5 transition-colors",
+              isCourseCollapsed ? "bg-card/40" : "bg-card/20"
+            )}
+          >
+            {/* Foldable Course Header */}
             <button
               type="button"
               onClick={() => toggleCourse(course.id)}
               aria-expanded={!isCourseCollapsed}
               aria-controls={`course-units-${course.id}`}
               data-course-toggle={course.id}
-              className="group w-fit flex items-center gap-2 rounded-lg -ml-1.5 px-1.5 py-1 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+              className="group w-full flex flex-wrap items-start justify-between gap-3 rounded-lg -m-1.5 p-1.5 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
             >
-              <ChevronDown
-                className={cn(
-                  "size-5 text-muted-foreground transition-transform duration-150 group-hover:text-foreground",
-                  isCourseCollapsed && "-rotate-90"
-                )}
-              />
-              <h2 className="text-2xl font-semibold tracking-tight">
-                {course.title}
-              </h2>
+              <div className="flex items-start gap-2.5">
+                <span className="mt-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground group-hover:text-foreground">
+                  <ChevronDown
+                    className={cn(
+                      "size-4 transition-transform duration-150",
+                      isCourseCollapsed && "-rotate-90"
+                    )}
+                  />
+                </span>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Course {courseIdx + 1}
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-xs font-normal",
+                        allCourseDone &&
+                          "border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-50/60 dark:bg-emerald-950/30"
+                      )}
+                    >
+                      {allCourseDone && <CheckCircle2 className="size-3" />}
+                      {courseCompleted} / {courseLessons.length} done
+                    </Badge>
+                    <span className="text-xs text-muted-foreground">
+                      · {course.sections.length} {course.sections.length === 1 ? "unit" : "units"}
+                    </span>
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-semibold tracking-tight mt-0.5">
+                    {course.title}
+                  </h2>
+                  <p className="text-sm text-muted-foreground mt-0.5">
+                    {course.description}
+                  </p>
+                </div>
+              </div>
             </button>
 
             {/* Foldable Units */}
             {!isCourseCollapsed && (
               <div
                 id={`course-units-${course.id}`}
-                className="flex flex-col gap-5"
+                className="flex flex-col gap-5 pt-1"
               >
                 {course.sections.map((section, sectionIdx) => {
                   const unitKey = `${course.id}:${section.id}`;
@@ -117,7 +181,7 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                   return (
                     <section
                       key={section.id}
-                      className="flex flex-col gap-4 rounded-xl border bg-card/40 p-4 sm:p-5"
+                      className="flex flex-col gap-4 rounded-xl border bg-card/50 p-4 sm:p-5"
                     >
                       <button
                         type="button"
@@ -153,7 +217,7 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                                 {sectionCompleted} / {section.lessons.length} done
                               </Badge>
                             </div>
-                            <h3 className="text-xl font-semibold tracking-tight mt-0.5">
+                            <h3 className="text-lg sm:text-xl font-semibold tracking-tight mt-0.5">
                               {section.title}
                             </h3>
                             {!isCollapsed && (
@@ -164,16 +228,33 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 pl-8 sm:pl-0">
-                          {section.rowKeys.map((k) => (
-                            <span
-                              key={k}
-                              className="inline-flex size-6 items-center justify-center rounded border bg-muted/50 font-mono text-xs font-medium uppercase text-muted-foreground"
-                            >
-                              {k}
-                            </span>
-                          ))}
-                        </div>
+                        {section.rowKeys.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1 pl-8 sm:pl-0">
+                            {section.rowKeys.map((k) => (
+                              <span
+                                key={k}
+                                className="inline-flex size-6 items-center justify-center rounded border bg-muted/50 font-mono text-xs font-medium text-muted-foreground"
+                              >
+                                {formatKeycapLabel(
+                                  k,
+                                  course.id === "touch-typing-fundamentals"
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        ) : section.headerBadges && section.headerBadges.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5 pl-8 sm:pl-0">
+                            {section.headerBadges.map((label) => (
+                              <Badge
+                                key={label}
+                                variant="secondary"
+                                className="text-xs font-normal"
+                              >
+                                {label}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
                       </button>
 
                       {!isCollapsed && (
@@ -184,7 +265,9 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                           {section.lessons.map((lesson) => {
                             const stats = lessonProgress[lesson.id];
                             const isDone = (stats?.completions ?? 0) > 0;
-                            const isRecommended = recommendedLesson?.id === lesson.id;
+                            const isRecommended = globalNextLesson?.id === lesson.id;
+                            const compactCaps =
+                              lesson.isRowReview || lesson.focusKeys.length > 4;
 
                             return (
                               <button
@@ -213,7 +296,7 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                                             className="text-[11px]"
                                           >
                                             <Layers className="size-3" />
-                                            Row Review
+                                            {lesson.reviewLabel ?? "Row Review"}
                                           </Badge>
                                         )}
                                         {isDone && (
@@ -245,13 +328,16 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                                         <span
                                           key={key}
                                           className={cn(
-                                            "inline-flex items-center justify-center rounded-md border font-mono font-semibold uppercase",
-                                            lesson.isRowReview
+                                            "inline-flex items-center justify-center rounded-md border font-mono font-semibold",
+                                            compactCaps
                                               ? "size-6 text-xs bg-background"
                                               : "size-8 text-sm bg-muted/60 text-foreground"
                                           )}
                                         >
-                                          {key}
+                                          {formatKeycapLabel(
+                                            key,
+                                            lesson.kind === "key-drill"
+                                          )}
                                         </span>
                                       ))}
                                       {lesson.anchorKey && (
@@ -262,6 +348,15 @@ export function CourseView({ lessonProgress, onSelectLesson }: CourseViewProps) 
                                           </span>
                                         </span>
                                       )}
+                                      {lesson.displayTags?.map((tag) => (
+                                        <Badge
+                                          key={tag}
+                                          variant="secondary"
+                                          className="text-[11px] font-normal"
+                                        >
+                                          {tag}
+                                        </Badge>
+                                      ))}
                                     </div>
 
                                     <div className="flex items-center justify-between text-xs text-muted-foreground pt-2 border-t">
