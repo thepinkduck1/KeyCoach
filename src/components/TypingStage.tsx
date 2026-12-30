@@ -22,7 +22,12 @@ import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { KeyboardVisual } from "@/components/KeyboardVisual";
 import { cn } from "@/lib/utils";
-import { calculateAccuracy, calculateWpm } from "@/lib/typing-engine";
+import {
+  calculateAccuracy,
+  calculateWpm,
+  evaluateKeystroke,
+} from "@/lib/typing-engine";
+import type { KeyboardFeatures } from "@/lib/curriculum";
 import type { KeystrokeSample } from "@/lib/storage";
 
 export interface SessionCompletionData {
@@ -45,6 +50,8 @@ interface TypingStageProps {
   text: string;
   showKeyboard: boolean;
   showFingerColors: boolean;
+  enforceOppositeShift?: boolean;
+  keyboardFeatures?: KeyboardFeatures;
   onComplete: (data: SessionCompletionData) => void;
   onBack: () => void;
   onRestart: (newVariation?: boolean) => void;
@@ -98,6 +105,8 @@ export function TypingStage({
   text,
   showKeyboard,
   showFingerColors,
+  enforceOppositeShift = true,
+  keyboardFeatures,
   onComplete,
   onBack,
   onRestart,
@@ -108,8 +117,13 @@ export function TypingStage({
   const [totalErrors, setTotalErrors] = useState(0);
   const [hadErrorAtIndex, setHadErrorAtIndex] = useState<Record<number, boolean>>({});
   const [isWrongAtCursor, setIsWrongAtCursor] = useState(false);
+  const [errorFeedback, setErrorFeedback] = useState<string | null>(null);
   const [wrongKeyFlash, setWrongKeyFlash] = useState<string | null>(null);
   const [wrongKeyNonce, setWrongKeyNonce] = useState(0);
+  const [heldShifts, setHeldShifts] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [completedData, setCompletedData] = useState<SessionCompletionData | null>(null);
@@ -122,6 +136,8 @@ export function TypingStage({
   const samplesRef = useRef<KeystrokeSample[]>([]);
   const completedRef = useRef(false);
   const wrongTimeoutRef = useRef<number | null>(null);
+  const shiftLeftHeldRef = useRef(false);
+  const shiftRightHeldRef = useRef(false);
 
   const chunks = useMemo(() => splitIntoChunks(text), [text]);
   const bigramHighlightIndices = useMemo(
@@ -142,6 +158,7 @@ export function TypingStage({
     setTotalErrors(0);
     setHadErrorAtIndex({});
     setIsWrongAtCursor(false);
+    setErrorFeedback(null);
     setWrongKeyFlash(null);
     setStartedAt(null);
     setElapsedMs(0);
@@ -172,13 +189,53 @@ export function TypingStage({
   }, []);
 
   useEffect(() => {
+    const syncHeldShifts = () => {
+      setHeldShifts({
+        left: shiftLeftHeldRef.current,
+        right: shiftRightHeldRef.current,
+      });
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "ShiftLeft") {
+        shiftLeftHeldRef.current = false;
+        syncHeldShifts();
+      } else if (e.code === "ShiftRight") {
+        shiftRightHeldRef.current = false;
+        syncHeldShifts();
+      }
+    };
+
+    const handleBlur = () => {
+      if (shiftLeftHeldRef.current || shiftRightHeldRef.current) {
+        shiftLeftHeldRef.current = false;
+        shiftRightHeldRef.current = false;
+        syncHeldShifts();
+      }
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "ShiftLeft") {
+        if (!shiftLeftHeldRef.current) {
+          shiftLeftHeldRef.current = true;
+          syncHeldShifts();
+        }
+        return;
+      }
+      if (e.code === "ShiftRight") {
+        if (!shiftRightHeldRef.current) {
+          shiftRightHeldRef.current = true;
+          syncHeldShifts();
+        }
+        return;
+      }
+
       if (completedRef.current) return;
       if (document.querySelector('[role="dialog"]')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key.length !== 1) return;
 
-      if (e.key === " ") {
+      if (e.key === " " || e.key === "/" || e.key === "'") {
         e.preventDefault();
       }
 
@@ -187,7 +244,6 @@ export function TypingStage({
 
       const expected = text[idx];
       const previousKey = idx > 0 ? text[idx - 1] : null;
-      const pressed = e.key.toLowerCase();
       const now = performance.now();
 
       if (startedAtRef.current === null) {
@@ -195,7 +251,16 @@ export function TypingStage({
         setStartedAt(now);
       }
 
-      if (pressed === expected) {
+      const evaluation = evaluateKeystroke({
+        expected,
+        pressedKey: e.key,
+        shiftLeftHeld: shiftLeftHeldRef.current,
+        shiftRightHeld: shiftRightHeldRef.current,
+        capsLockOn: e.getModifierState("CapsLock"),
+        enforceOppositeShift,
+      });
+
+      if (evaluation.status === "correct") {
         const latencyMs =
           lastCorrectAtRef.current !== null ? now - lastCorrectAtRef.current : null;
         lastCorrectAtRef.current = now;
@@ -212,6 +277,7 @@ export function TypingStage({
         cursorRef.current = nextIdx;
         setCursor(nextIdx);
         setIsWrongAtCursor(false);
+        setErrorFeedback(null);
         setWrongKeyFlash(null);
 
         if (nextIdx >= text.length) {
@@ -239,8 +305,15 @@ export function TypingStage({
         totalErrorsRef.current += 1;
         setTotalErrors(totalErrorsRef.current);
         setIsWrongAtCursor(true);
+        setErrorFeedback(evaluation.message);
         setHadErrorAtIndex((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
-        setWrongKeyFlash(pressed);
+        setWrongKeyFlash(
+          evaluation.status === "wrong_shift"
+            ? evaluation.wrongShiftUsed
+            : evaluation.status === "wrong_key"
+              ? evaluation.pressedKey
+              : null
+        );
         setWrongKeyNonce((n) => n + 1);
 
         if (wrongTimeoutRef.current !== null) {
@@ -248,13 +321,19 @@ export function TypingStage({
         }
         wrongTimeoutRef.current = window.setTimeout(() => {
           setWrongKeyFlash(null);
-        }, 360);
+        }, 420);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [text, onComplete]);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [text, onComplete, enforceOppositeShift]);
 
   const handleNextAction = useCallback(() => {
     if (!onNextAction) return;
@@ -580,11 +659,15 @@ export function TypingStage({
 
             {isWrongAtCursor && expectedChar && (
               <div className="mt-4 text-xs sm:text-sm text-destructive font-medium">
-                Wrong key — press{" "}
-                <span className="font-mono px-1.5 py-0.5 rounded bg-destructive/10">
-                  {expectedChar === " " ? "Space" : expectedChar.toUpperCase()}
-                </span>{" "}
-                to continue.
+                {errorFeedback ?? (
+                  <>
+                    Wrong key — press{" "}
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-destructive/10">
+                      {expectedChar === " " ? "Space" : expectedChar}
+                    </span>{" "}
+                    to continue.
+                  </>
+                )}
               </div>
             )}
           </CardContent>
@@ -696,7 +779,7 @@ export function TypingStage({
                               : "bg-card"
                           )}
                         >
-                          <span className="font-mono font-semibold uppercase">
+                          <span className="font-mono font-semibold">
                             {item.key}
                           </span>
                           <span className="text-xs text-muted-foreground tabular-nums">
@@ -749,6 +832,11 @@ export function TypingStage({
           wrongKeyNonce={wrongKeyNonce}
           focusKeys={focusKeys}
           showFingerColors={showFingerColors}
+          showNumberRow={keyboardFeatures?.showNumberRow}
+          showShiftKeys={keyboardFeatures?.showShiftKeys}
+          showPunctuationKeys={keyboardFeatures?.showPunctuationKeys}
+          showQuoteKey={keyboardFeatures?.showQuoteKey}
+          heldShifts={heldShifts}
         />
       )}
     </div>

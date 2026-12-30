@@ -9,17 +9,36 @@ export type FingerZone =
   | "right-pinky"
   | "thumbs";
 
-export type KeyboardRowId = "top" | "home" | "bottom" | "space";
+export type KeyboardRowId =
+  | "number"
+  | "top"
+  | "home"
+  | "bottom"
+  | "space"
+  | "modifier";
+
+export type ShiftSide = "ShiftLeft" | "ShiftRight";
 
 export interface KeyDefinition {
   key: string;
   label: string;
+  /** Shifted character produced by this key (for non-letter dual-legend keys) */
+  shiftKey?: string;
+  /** Top-corner legend shown for shifted output */
+  shiftLabel?: string;
   row: KeyboardRowId;
   finger: FingerZone;
-  /** Whether this key is part of the 26-letter + spacebar MVP curriculum */
+  /** Whether this key is part of the 26-letter + spacebar Dynamic Practice heatmap */
   inCurriculum: boolean;
   /** Tactile home bump on F and J */
   hasHomeBump?: boolean;
+}
+
+export interface CharKeyInfo {
+  char: string;
+  baseKey: KeyDefinition;
+  requiresShift: boolean;
+  requiredShift: ShiftSide | null;
 }
 
 export const FINGER_LABELS: Record<FingerZone, string> = {
@@ -128,6 +147,19 @@ export const FINGER_STYLES: Record<FingerZone, FingerStyle> = {
   },
 };
 
+export const NUMBER_ROW: KeyDefinition[] = [
+  { key: "1", label: "1", shiftKey: "!", shiftLabel: "!", row: "number", finger: "left-pinky", inCurriculum: false },
+  { key: "2", label: "2", shiftKey: "@", shiftLabel: "@", row: "number", finger: "left-ring", inCurriculum: false },
+  { key: "3", label: "3", shiftKey: "#", shiftLabel: "#", row: "number", finger: "left-middle", inCurriculum: false },
+  { key: "4", label: "4", shiftKey: "$", shiftLabel: "$", row: "number", finger: "left-index", inCurriculum: false },
+  { key: "5", label: "5", shiftKey: "%", shiftLabel: "%", row: "number", finger: "left-index", inCurriculum: false },
+  { key: "6", label: "6", shiftKey: "^", shiftLabel: "^", row: "number", finger: "right-index", inCurriculum: false },
+  { key: "7", label: "7", shiftKey: "&", shiftLabel: "&", row: "number", finger: "right-index", inCurriculum: false },
+  { key: "8", label: "8", shiftKey: "*", shiftLabel: "*", row: "number", finger: "right-middle", inCurriculum: false },
+  { key: "9", label: "9", shiftKey: "(", shiftLabel: "(", row: "number", finger: "right-ring", inCurriculum: false },
+  { key: "0", label: "0", shiftKey: ")", shiftLabel: ")", row: "number", finger: "right-pinky", inCurriculum: false },
+];
+
 export const KEYBOARD_ROWS: KeyDefinition[][] = [
   [
     { key: "q", label: "Q", row: "top", finger: "left-pinky", inCurriculum: true },
@@ -151,7 +183,7 @@ export const KEYBOARD_ROWS: KeyDefinition[][] = [
     { key: "j", label: "J", row: "home", finger: "right-index", inCurriculum: true, hasHomeBump: true },
     { key: "k", label: "K", row: "home", finger: "right-middle", inCurriculum: true },
     { key: "l", label: "L", row: "home", finger: "right-ring", inCurriculum: true },
-    { key: ";", label: ";", row: "home", finger: "right-pinky", inCurriculum: false },
+    { key: ";", label: ";", shiftKey: ":", shiftLabel: ":", row: "home", finger: "right-pinky", inCurriculum: false },
   ],
   [
     { key: "z", label: "Z", row: "bottom", finger: "left-pinky", inCurriculum: true },
@@ -161,11 +193,37 @@ export const KEYBOARD_ROWS: KeyDefinition[][] = [
     { key: "b", label: "B", row: "bottom", finger: "left-index", inCurriculum: true },
     { key: "n", label: "N", row: "bottom", finger: "right-index", inCurriculum: true },
     { key: "m", label: "M", row: "bottom", finger: "right-index", inCurriculum: true },
-    { key: ",", label: ",", row: "bottom", finger: "right-middle", inCurriculum: false },
-    { key: ".", label: ".", row: "bottom", finger: "right-ring", inCurriculum: false },
-    { key: "/", label: "/", row: "bottom", finger: "right-pinky", inCurriculum: false },
+    { key: ",", label: ",", shiftKey: "<", shiftLabel: "<", row: "bottom", finger: "right-middle", inCurriculum: false },
+    { key: ".", label: ".", shiftKey: ">", shiftLabel: ">", row: "bottom", finger: "right-ring", inCurriculum: false },
+    { key: "/", label: "/", shiftKey: "?", shiftLabel: "?", row: "bottom", finger: "right-pinky", inCurriculum: false },
   ],
 ];
+
+export const QUOTE_KEY: KeyDefinition = {
+  key: "'",
+  label: "'",
+  shiftKey: '"',
+  shiftLabel: '"',
+  row: "home",
+  finger: "right-pinky",
+  inCurriculum: false,
+};
+
+export const LEFT_SHIFT_KEY: KeyDefinition = {
+  key: "ShiftLeft",
+  label: "Shift",
+  row: "modifier",
+  finger: "left-pinky",
+  inCurriculum: false,
+};
+
+export const RIGHT_SHIFT_KEY: KeyDefinition = {
+  key: "ShiftRight",
+  label: "Shift",
+  row: "modifier",
+  finger: "right-pinky",
+  inCurriculum: false,
+};
 
 export const SPACE_KEY: KeyDefinition = {
   key: " ",
@@ -177,23 +235,200 @@ export const SPACE_KEY: KeyDefinition = {
 
 export const ALL_LETTERS = "abcdefghijklmnopqrstuvwxyz".split("");
 
+const ALL_PHYSICAL_KEYS: KeyDefinition[] = [
+  ...NUMBER_ROW,
+  ...KEYBOARD_ROWS.flat(),
+  QUOTE_KEY,
+  SPACE_KEY,
+];
+
 export const KEY_MAP: Record<string, KeyDefinition> = (() => {
-  const map: Record<string, KeyDefinition> = { " ": SPACE_KEY };
-  for (const row of KEYBOARD_ROWS) {
-    for (const def of row) {
-      map[def.key] = def;
+  const map: Record<string, KeyDefinition> = {};
+  for (const def of ALL_PHYSICAL_KEYS) {
+    map[def.key] = def;
+  }
+  return map;
+})();
+
+export const SHIFTED_CHAR_MAP: Record<string, KeyDefinition> = (() => {
+  const map: Record<string, KeyDefinition> = {};
+  for (const def of ALL_PHYSICAL_KEYS) {
+    if (def.shiftKey) {
+      map[def.shiftKey] = def;
     }
   }
   return map;
 })();
 
 export function getKeyDefinition(char: string): KeyDefinition | undefined {
-  return KEY_MAP[char.toLowerCase()];
+  if (char === "ShiftLeft") return LEFT_SHIFT_KEY;
+  if (char === "ShiftRight") return RIGHT_SHIFT_KEY;
+  return KEY_MAP[char] ?? SHIFTED_CHAR_MAP[char] ?? KEY_MAP[char.toLowerCase()];
 }
 
 export function isLeftHandKey(char: string): boolean {
   const def = getKeyDefinition(char);
   return def ? def.finger.startsWith("left-") : false;
+}
+
+export function getShiftLabel(side: ShiftSide): string {
+  return side === "ShiftLeft" ? "Left Shift" : "Right Shift";
+}
+
+export function getShiftFinger(side: ShiftSide): FingerZone {
+  return side === "ShiftLeft" ? "left-pinky" : "right-pinky";
+}
+
+export function getCharKeyInfo(char: string): CharKeyInfo | undefined {
+  if (char.length !== 1) return undefined;
+
+  // Uppercase letter A-Z requires opposite Shift
+  if (char >= "A" && char <= "Z") {
+    const baseKey = KEY_MAP[char.toLowerCase()];
+    if (!baseKey) return undefined;
+    const requiredShift: ShiftSide = baseKey.finger.startsWith("left-")
+      ? "ShiftRight"
+      : "ShiftLeft";
+    return {
+      char,
+      baseKey,
+      requiresShift: true,
+      requiredShift,
+    };
+  }
+
+  // Shifted punctuation or number-row symbol
+  const shiftedDef = SHIFTED_CHAR_MAP[char];
+  if (shiftedDef) {
+    const requiredShift: ShiftSide = shiftedDef.finger.startsWith("left-")
+      ? "ShiftRight"
+      : "ShiftLeft";
+    return {
+      char,
+      baseKey: shiftedDef,
+      requiresShift: true,
+      requiredShift,
+    };
+  }
+
+  // Unshifted key
+  const baseKey = KEY_MAP[char];
+  if (!baseKey) return undefined;
+  return {
+    char,
+    baseKey,
+    requiresShift: false,
+    requiredShift: null,
+  };
+}
+
+export interface KeystrokeInput {
+  expected: string;
+  pressedKey: string;
+  shiftLeftHeld: boolean;
+  shiftRightHeld: boolean;
+  capsLockOn: boolean;
+  enforceOppositeShift: boolean;
+}
+
+export type KeystrokeResult =
+  | { status: "correct" }
+  | {
+      status: "wrong_shift";
+      requiredShift: ShiftSide;
+      wrongShiftUsed: ShiftSide;
+      message: string;
+    }
+  | {
+      status: "caps_lock";
+      requiredShift: ShiftSide | null;
+      message: string;
+    }
+  | {
+      status: "wrong_key";
+      pressedKey: string;
+      message: string;
+    };
+
+export function evaluateKeystroke(input: KeystrokeInput): KeystrokeResult {
+  const {
+    expected,
+    pressedKey,
+    shiftLeftHeld,
+    shiftRightHeld,
+    capsLockOn,
+    enforceOppositeShift,
+  } = input;
+
+  const info = getCharKeyInfo(expected);
+
+  if (pressedKey === expected) {
+    if (info?.requiresShift && info.requiredShift && enforceOppositeShift) {
+      const requiredShift = info.requiredShift;
+      const oppositeShift: ShiftSide =
+        requiredShift === "ShiftLeft" ? "ShiftRight" : "ShiftLeft";
+      const hasRequired =
+        requiredShift === "ShiftLeft" ? shiftLeftHeld : shiftRightHeld;
+      const hasWrong =
+        oppositeShift === "ShiftLeft" ? shiftLeftHeld : shiftRightHeld;
+
+      if (!shiftLeftHeld && !shiftRightHeld && capsLockOn) {
+        return {
+          status: "caps_lock",
+          requiredShift,
+          message: `Turn off Caps Lock — hold ${getShiftLabel(requiredShift)} for ${expected}`,
+        };
+      }
+
+      if (hasWrong) {
+        return {
+          status: "wrong_shift",
+          requiredShift,
+          wrongShiftUsed: oppositeShift,
+          message: `Use ${getShiftLabel(requiredShift)} for ${expected}`,
+        };
+      }
+
+      // If hasRequired is true, or if neither side was observed (e.g. Shift held prior to focus without CapsLock), accept cleanly
+      if (hasRequired || !capsLockOn) {
+        return { status: "correct" };
+      }
+    }
+
+    return { status: "correct" };
+  }
+
+  // Detect Caps Lock mismatch (e.g., expected 'a' but typed 'A', or expected 'A' while holding Shift with Caps Lock on -> 'a')
+  if (
+    capsLockOn &&
+    expected.length === 1 &&
+    pressedKey.length === 1 &&
+    expected.toLowerCase() === pressedKey.toLowerCase() &&
+    expected !== pressedKey
+  ) {
+    if (info?.requiresShift && info.requiredShift) {
+      return {
+        status: "caps_lock",
+        requiredShift: info.requiredShift,
+        message: `Turn off Caps Lock — hold ${getShiftLabel(info.requiredShift)} for ${expected}`,
+      };
+    }
+    return {
+      status: "caps_lock",
+      requiredShift: null,
+      message: "Caps Lock is on — turn it off to type lowercase letters",
+    };
+  }
+
+  const displayExpected = expected === " " ? "Space" : expected;
+  return {
+    status: "wrong_key",
+    pressedKey,
+    message:
+      info?.requiresShift && info.requiredShift
+        ? `Hold ${getShiftLabel(info.requiredShift)} and press ${info.baseKey.label}`
+        : `Press ${displayExpected} to continue`,
+  };
 }
 
 export function calculateWpm(correctChars: number, elapsedMs: number): number {

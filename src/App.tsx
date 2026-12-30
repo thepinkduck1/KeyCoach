@@ -29,6 +29,8 @@ import {
 } from "@/components/TypingStage";
 import {
   generateLessonText,
+  getCourseById,
+  getLessonKeyboardFeatures,
   getNextLesson,
   type CourseLesson,
 } from "@/lib/curriculum";
@@ -67,19 +69,31 @@ const SETTINGS_STORAGE_KEY = "keycoach_settings_v1";
 interface KeyboardSettings {
   showKeyboard: boolean;
   showFingerColors: boolean;
+  enforceOppositeShift: boolean;
 }
 
 function loadKeyboardSettings(): KeyboardSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return { showKeyboard: true, showFingerColors: true };
+    if (!raw) {
+      return {
+        showKeyboard: true,
+        showFingerColors: true,
+        enforceOppositeShift: true,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<KeyboardSettings>;
     return {
       showKeyboard: parsed.showKeyboard ?? true,
       showFingerColors: parsed.showFingerColors ?? true,
+      enforceOppositeShift: parsed.enforceOppositeShift ?? true,
     };
   } catch {
-    return { showKeyboard: true, showFingerColors: true };
+    return {
+      showKeyboard: true,
+      showFingerColors: true,
+      enforceOppositeShift: true,
+    };
   }
 }
 
@@ -241,6 +255,18 @@ export function App() {
       ? getNextLesson(activeSession.lesson.id)
       : undefined;
 
+  const activeCourse =
+    activeSession?.mode === "course"
+      ? getCourseById(activeSession.lesson.courseId)
+      : undefined;
+
+  const nextCourse =
+    nextCourseLesson &&
+    activeSession?.mode === "course" &&
+    nextCourseLesson.courseId !== activeSession.lesson.courseId
+      ? getCourseById(nextCourseLesson.courseId)
+      : undefined;
+
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
       {/* Top Header */}
@@ -334,6 +360,31 @@ export function App() {
                       }
                     />
                   </label>
+
+                  <label
+                    htmlFor="setting-opposite-shift"
+                    className="flex items-center justify-between gap-4 cursor-pointer"
+                  >
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-sm font-medium">
+                        Require Opposite Shift
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        Enforce Right Shift for left-hand keys and Left Shift for
+                        right-hand keys.
+                      </span>
+                    </div>
+                    <Switch
+                      id="setting-opposite-shift"
+                      checked={keyboardSettings.enforceOppositeShift}
+                      onCheckedChange={(checked) =>
+                        setKeyboardSettings((prev) => ({
+                          ...prev,
+                          enforceOppositeShift: checked,
+                        }))
+                      }
+                    />
+                  </label>
                 </div>
               </DialogContent>
             </Dialog>
@@ -384,19 +435,28 @@ export function App() {
               title={`Lesson ${activeSession.lesson.order}: ${activeSession.lesson.title}`}
               subtitle={activeSession.lesson.subtitle}
               badgeLabel={
-                activeSession.lesson.isRowReview ? "Row Review" : "Course Lesson"
+                activeSession.lesson.isRowReview
+                  ? activeSession.lesson.reviewLabel ?? "Row Review"
+                  : activeCourse?.title ?? "Course Lesson"
               }
               focusKeys={activeSession.lesson.focusKeys}
               tip={activeSession.lesson.tip}
               text={activeSession.text}
               showKeyboard={keyboardSettings.showKeyboard}
               showFingerColors={keyboardSettings.showFingerColors}
+              enforceOppositeShift={keyboardSettings.enforceOppositeShift}
+              keyboardFeatures={getLessonKeyboardFeatures(
+                activeSession.lesson,
+                activeSession.text
+              )}
               onComplete={handleSessionComplete}
               onBack={() => setActiveSession(null)}
               onRestart={handleRestartActive}
               nextActionLabel={
                 nextCourseLesson
-                  ? `Next: ${nextCourseLesson.title}`
+                  ? nextCourse
+                    ? `Next Course: ${nextCourse.title}`
+                    : `Next: ${nextCourseLesson.title}`
                   : "Explore Dynamic Practice"
               }
               onNextAction={() => {
